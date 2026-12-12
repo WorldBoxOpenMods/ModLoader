@@ -40,7 +40,7 @@ public class TextInput : APrefab<TextInput>
     ///     Setup a TextInput with initial text <paramref name="value" />
     /// </summary>
     /// <param name="value">Initial text value</param>
-    /// <param name="value_update">Callback when value updated</param>
+    /// <param name="value_update">Optional callback when editing ends</param>
     /// <param name="pIcon">icon at the right</param>
     /// <param name="pBackground"></param>
     public virtual void Setup(string value, UnityAction<string> value_update, Sprite pIcon = null,
@@ -49,7 +49,10 @@ public class TextInput : APrefab<TextInput>
         if (!Initialized) Init();
         input.onEndEdit.RemoveAllListeners();
         input.text = value;
-        input.onEndEdit.AddListener(value_update);
+        if (value_update != null)
+        {
+            input.onEndEdit.AddListener(value_update);
+        }
 
         if (pIcon == null)
         {

@@ -239,7 +239,7 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
 
         config_item.GetComponent<Image>().sprite = SpriteTextureLoader.getSprite("ui/special/windowInnerSliced");
         config_item.GetComponent<Image>().type = Image.Type.Sliced;
-        config_item.transform.SetParent(WorldBoxMod.Transform);
+        config_item.transform.SetParent(WorldBoxMod.InactiveTransform);
         _itemPrefab = config_item.AddComponent<ModConfigListItem>();
         _itemPrefab.switch_area = switch_area;
         _itemPrefab.slider_area = slider_area;
