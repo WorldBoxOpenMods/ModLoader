@@ -3,6 +3,8 @@ using NeoModLoader.api;
 using NeoModLoader.constants;
 using NeoModLoader.General;
 using Newtonsoft.Json;
+using Unity.Burst;
+
 namespace NeoModLoader.services;
 using System;
 using System.Collections.Generic;
@@ -43,9 +45,23 @@ public static class NativeLibraryManager
     [DllImport("libdl.so", EntryPoint = "dlsym",
         CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr AndroidDlSym(IntPtr handle, string symbol);
+    
+    [DllImport("libSystem.B.dylib", EntryPoint = "dlopen")]
+    static extern IntPtr MacosDlOpen(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        int mode
+    );
 
+    [DllImport("libSystem.B.dylib", EntryPoint = "dlsym")]
+    static extern IntPtr MacosDlSym(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string symbol
+    );
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "dlerror")]
+    static extern IntPtr MacosDlError();
     private const int OPEN_FLAGS = 2 | 0x100;
-
+    const int MAC_OPEN_FLAGS = 0x2 | 0x8;
     delegate IntPtr loadlib(string Path, out string Error);
     delegate IntPtr getaddress(IntPtr Handle, string symbol);
 
@@ -58,10 +74,10 @@ public static class NativeLibraryManager
     }
     private static readonly ConcurrentDictionary<string, NativeLibrary>
         Libraries = new();
-
+    
     private static string PlatformFolder;
     private static string SpecialPath;
-
+    
     [Serializable]
     private class LoadOrder
     {
@@ -105,7 +121,21 @@ public static class NativeLibraryManager
                 };
                 PlatformFolder = "linux";
                 break;
-
+            case RuntimePlatform.OSXEditor:
+            case RuntimePlatform.OSXPlayer:
+                PlatformFolder = "osx";
+                GetAddress = MacosDlSym;
+                Loadlib = (path, out error) =>
+                {
+                    error = null;
+                    IntPtr handle = MacosDlOpen(path, MAC_OPEN_FLAGS);
+                    if (handle == IntPtr.Zero)
+                    {
+                        error = Marshal.PtrToStringAnsi(MacosDlError());
+                    }
+                    return handle;
+                };
+                break;
             case RuntimePlatform.Android:
                 PlatformFolder = "android";
                 SpecialPath = Path.Combine(IL2CPP2MONO.App.InternalPath, "NML");
@@ -117,7 +147,7 @@ public static class NativeLibraryManager
                     return handle;
                 };
                 break;
-
+            
             default:
                 PlatformFolder = null;
                 break;
@@ -173,6 +203,10 @@ public static class NativeLibraryManager
                 Directory.CreateDirectory(SpecialPath);
                 loadPath = Path.Combine(SpecialPath, Path.GetFileName(file));
                 File.Copy(file, loadPath, true);
+            }
+            if (name.Contains("burst"))
+            {
+                BurstRuntime.LoadAdditionalLibrary(loadPath);
             }
             IntPtr handle = Loadlib(loadPath, out string error);
             if (handle == IntPtr.Zero)
