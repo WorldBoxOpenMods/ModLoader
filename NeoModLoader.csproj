@@ -88,6 +88,9 @@
       <Reference Include="FMODUnity">
           <HintPath>assembly-dependencies\FMODUnity.dll</HintPath>
       </Reference>
+      <Reference Include="Unity.Burst">
+        <HintPath>resources\assemblies\Unity.Burst.dll</HintPath>
+      </Reference>
 	  <Reference Include="UnityEngine">
 		<HintPath>assembly-dependencies\UnityEngine.dll</HintPath>
 	  </Reference>
