@@ -50,11 +50,21 @@ public static class WindowCreator
             new Vector2(30, 0);
         window_background.Find("Scroll View/Viewport").localPosition = new Vector3(-131, 135);
 
-        AssetManager.window_library.add(new WindowAsset() {
-            id = pWindowID,
-            icon_path = pWindowIcon,
-        });
-        
+        // Keep the existing window asset (e.g. one already registered by another mod)
+        // unless it has no valid icon, mirroring PowerButtonCreator.CreateWindowButton.
+        WindowAsset windowAsset = AssetManager.window_library.getSimple(pWindowID);
+        if (windowAsset == null || windowAsset.getSprite() == null)
+        {
+            windowAsset = new WindowAsset()
+            {
+                id = pWindowID,
+                icon_path = pWindowIcon,
+            };
+            AssetManager.window_library.add(windowAsset);
+        }
+
+        window._asset = windowAsset;
+
         return window;
     }
 }
