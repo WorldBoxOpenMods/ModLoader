@@ -415,7 +415,9 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
                 pItem.SetValue(pStringVal, true);
             });
             text_input.tip_button.textOnClick = pItem.Id;
-            text_input.tip_button.text_description_2 = pItem.Id + " Description";
+            text_input.tip_button.textOnClickDescription = GetDescriptionKey(pItem.Id);
+            text_input.tip_button.text_description_2 = GetDescriptionKey2(pItem.Id);
+            AttachTitleTooltip(text_area.transform.Find("Info/Text").gameObject, text_input.tip_button, pItem.Id);
             text_area.transform.Find("Info/Text").GetComponent<Text>().text = LM.Get(pItem.Id);
 
             if (string.IsNullOrEmpty(pItem.IconPath))
@@ -442,7 +444,8 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
                 value_input.input.text = pItem.FloatVal.ToString("F2", CultureInfo.InvariantCulture);
             });
             slider_bar.tip_button.textOnClick = pItem.Id;
-            slider_bar.tip_button.text_description_2 = pItem.Id + " Description";
+            slider_bar.tip_button.textOnClickDescription = GetDescriptionKey(pItem.Id);
+            slider_bar.tip_button.text_description_2 = GetDescriptionKey2(pItem.Id);
 
             value_input.Setup(pItem.FloatVal.ToString("F2", CultureInfo.InvariantCulture), pTextVal =>
             {
@@ -483,7 +486,8 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
                 value_input.input.text = pItem.IntVal.ToString(CultureInfo.InvariantCulture);
             }, whole_numbers: true);
             slider_bar.tip_button.textOnClick = pItem.Id;
-            slider_bar.tip_button.text_description_2 = pItem.Id + " Description";
+            slider_bar.tip_button.textOnClickDescription = GetDescriptionKey(pItem.Id);
+            slider_bar.tip_button.text_description_2 = GetDescriptionKey2(pItem.Id);
 
             value_input.Setup(pItem.IntVal.ToString(CultureInfo.InvariantCulture), pTextVal =>
             {
@@ -516,6 +520,7 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
         {
             select_area.SetActive(true);
             select_area.transform.Find("Info/Text").GetComponent<Text>().text = LM.Get(pItem.Id);
+            AttachTitleTooltip(select_area.transform.Find("Info/Text").gameObject, null, pItem.Id);
             if (string.IsNullOrEmpty(pItem.IconPath))
             {
                 select_area.transform.Find("Info/Icon").gameObject.SetActive(false);
@@ -600,6 +605,61 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
             }
         }
 
+        private static void AttachTitleTooltip(GameObject pTitle, TipButton pSourceTip, string pKey)
+        {
+            if (pTitle == null) return;
+            if (pTitle.GetComponent<Button>() == null)
+            {
+                Button button = pTitle.AddComponent<Button>();
+                button.transition = Selectable.Transition.None;
+                button.targetGraphic = null;
+                button.navigation = new Navigation { mode = Navigation.Mode.None };
+            }
+
+            TipButton tip = pTitle.GetComponent<TipButton>();
+            if (tip == null)
+            {
+                tip = pTitle.AddComponent<TipButton>();
+                tip.setHoverAction(pSourceTip == null ? tip.showTooltipDefault : pSourceTip.showTooltipDefault, false);
+            }
+
+            tip.textOnClick = !string.IsNullOrEmpty(pSourceTip?.textOnClick) ? pSourceTip.textOnClick : pKey ?? "";
+            tip.textOnClickDescription = pSourceTip != null && !string.IsNullOrEmpty(pSourceTip.textOnClickDescription)
+                ? pSourceTip.textOnClickDescription
+                : GetDescriptionKey(pKey);
+            tip.text_description_2 = pSourceTip != null && !string.IsNullOrEmpty(pSourceTip.text_description_2)
+                ? pSourceTip.text_description_2
+                : GetDescriptionKey2(pKey);
+        }
+
+        private static string FindLocaleKey(params string[] pCandidates)
+        {
+            foreach (string key in pCandidates)
+            {
+                if (LocalizedTextManager.stringExists(key)) return key;
+            }
+            return "";
+        }
+
+        private static string GetDescriptionKey(string pItemId)
+        {
+            if (string.IsNullOrEmpty(pItemId)) return "";
+            return FindLocaleKey(
+                pItemId + " Description",
+                pItemId + "_description",
+                (pItemId + "_description").Underscore());
+        }
+
+        private static string GetDescriptionKey2(string pItemId)
+        {
+            if (string.IsNullOrEmpty(pItemId)) return "";
+            return FindLocaleKey(
+                pItemId + " Description2",
+                pItemId + "_description_2",
+                (pItemId + "_description2").Underscore(),
+                (pItemId + "_description_2").Underscore());
+        }
+
         private static void clear_children(Transform pTransform)
         {
             for (int i = pTransform.childCount - 1; i >= 0; i--)
@@ -643,7 +703,8 @@ public class ModConfigureWindow : AbstractWindow<ModConfigureWindow>
                 pItem.SetValue(!pItem.BoolVal, true);
             });
             switch_button.tip_button.textOnClick = pItem.Id;
-            switch_button.tip_button.text_description_2 = pItem.Id + " Description";
+            switch_button.tip_button.textOnClickDescription = GetDescriptionKey(pItem.Id);
+            switch_button.tip_button.text_description_2 = GetDescriptionKey2(pItem.Id);
 
             switch_area.transform.Find("Text").GetComponent<Text>().text = LM.Get(pItem.Id);
             if (string.IsNullOrEmpty(pItem.IconPath))
