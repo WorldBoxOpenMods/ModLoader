@@ -61,13 +61,17 @@ public abstract class AutoLayoutWindow<T> : AutoVertLayoutGroup where T : AutoLa
         OnNormalDisable();
     }
 
-    /// <summary>
-    ///     Create a window with layout and optional icon.
-    /// </summary>
+    /// <summary>Create a window with layout and the default icon.</summary>
+    public static T CreateWindow(string pWindowID, string pWindowTitleKey)
+    {
+        return CreateWindow(pWindowID, pWindowTitleKey, "neomodloader");
+    }
+
+    /// <summary>Create a window with layout and a custom icon.</summary>
     /// <param name="pWindowID">It should be unique, suggest start with your own mod's UUID</param>
     /// <param name="pWindowTitleKey">It should be unique, suggest start with your own mod's UUID</param>
     /// <param name="pWindowIcon">Path to window image after "ui/Icons", e.g. "mod_icon" means "ui/Icons/mod_icon.png"</param>
-    public static T CreateWindow(string pWindowID, string pWindowTitleKey, string pWindowIcon = "neomodloader")
+    public static T CreateWindow(string pWindowID, string pWindowTitleKey, string pWindowIcon)
     {
         ScrollWindow window = WindowCreator.CreateEmptyWindow(pWindowID, pWindowTitleKey, pWindowIcon);
 

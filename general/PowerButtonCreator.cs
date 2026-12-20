@@ -44,28 +44,20 @@ public static class PowerButtonCreator
     /// <param name="pIcon">The icon of the button</param>
     /// <param name="pParent">Which transform the button attached to</param>
     /// <param name="pLocalPosition">The button position in <paramref name="pParent"/></param>
-    /// <param name="pWindowIcon">Path to window image after "ui/Icons". If empty, it will be derived from <paramref name="pIcon"/>. If the window already has a valid icon, the existing one is kept.</param>
+    /// <param name="pWindowIcon">Path to window image after "ui/Icons". If empty, an existing valid icon is kept, or a missing icon is derived from <paramref name="pIcon"/>.</param>
     /// <returns>The PowerButton created</returns>
     public static PowerButton CreateWindowButton([NotNull] string pId, [NotNull] string pWindowId,
         Sprite pIcon, [CanBeNull] Transform pParent, Vector2 pLocalPosition, string pWindowIcon)
     {
-        if (string.IsNullOrEmpty(pWindowIcon))
+        WindowAsset windowAsset = AssetManager.window_library.getSimple(pWindowId);
+        if (string.IsNullOrEmpty(pWindowIcon) && (windowAsset == null || windowAsset.getSprite() == null))
         {
-            WindowAsset existing = AssetManager.window_library.getSimple(pWindowId);
-            if (existing == null || existing.getSprite() == null)
-            {
-                pWindowIcon = FindWindowIcon(pIcon);
-            }
+            pWindowIcon = FindWindowIcon(pIcon);
         }
 
         if (!string.IsNullOrEmpty(pWindowIcon))
         {
-            WindowAsset windowAsset = new WindowAsset()
-            {
-                id = pWindowId,
-                icon_path = pWindowIcon,
-            };
-            AssetManager.window_library.add(windowAsset);
+            windowAsset = WindowCreator.SetWindowIcon(pWindowId, windowAsset, pWindowIcon);
             if (ScrollWindow._all_windows.TryGetValue(pWindowId, out ScrollWindow window))
             {
                 window._asset = windowAsset;

@@ -17,13 +17,17 @@ public abstract class MultiTabWindow<T> : AutoLayoutWindow<T> where T : MultiTab
     private          RectTransform                                 m_tab_entries_right;
     protected        string                                        CurrentTab { get; private set; } = "Default";
 
-    /// <summary>
-    ///     Create a window with tabs and optional icon.
-    /// </summary>
+    /// <summary>Create a window with tabs and the default icon.</summary>
+    public new static T CreateWindow(string pWindowID, string pWindowTitleKey)
+    {
+        return CreateWindow(pWindowID, pWindowTitleKey, "neomodloader");
+    }
+
+    /// <summary>Create a window with tabs and a custom icon.</summary>
     /// <param name="pWindowID">It should be unique, suggest start with your own mod's UUID</param>
     /// <param name="pWindowTitleKey">It should be unique, suggest start with your own mod's UUID</param>
     /// <param name="pWindowIcon">Path to window image after "ui/Icons", e.g. "mod_icon" means "ui/Icons/mod_icon.png"</param>
-    public static T CreateWindow(string pWindowID, string pWindowTitleKey, string pWindowIcon = "neomodloader")
+    public new static T CreateWindow(string pWindowID, string pWindowTitleKey, string pWindowIcon)
     {
         var window = WindowCreator.CreateEmptyWindow(pWindowID, pWindowTitleKey, pWindowIcon);
 
