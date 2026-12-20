@@ -154,15 +154,17 @@ public static class ResourcesPatch
         AssetBundleUtils.LoadFromFolder(platform_folder);
     }
 
-    [HarmonyPrefix]
-    [HarmonyPatch(typeof(Resources), nameof(Resources.LoadAll), new Type[]
+    /// <summary>
+    /// Normalize ".." segments in a resource path, the same way Unity resolves them for Resources.Load.
+    /// <para>Pure string operation, so the behavior is identical on Windows/macOS/Linux</para>
+    /// </summary>
+    /// <param name="pPath">The raw resource path</param>
+    /// <returns>The normalized path</returns>
+    internal static string NormalizePath(string pPath)
     {
-        typeof(string), typeof(Type)
-    })]
-    private static void LoadAll_Prefix(ref string path)
-    {
-        if (!path.Contains("..")) return;
-        string[] parts = path.Split('/');
+        if (string.IsNullOrEmpty(pPath) || !pPath.Contains("..")) return pPath;
+
+        string[] parts = pPath.Split('/');
         List<string> new_parts = new List<string>(parts.Length);
         for (int i = 0; i < parts.Length; i++)
         {
@@ -176,7 +178,17 @@ public static class ResourcesPatch
             }
         }
 
-        path = string.Join("/", new_parts);
+        return string.Join("/", new_parts);
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(typeof(Resources), nameof(Resources.LoadAll), new Type[]
+    {
+        typeof(string), typeof(Type)
+    })]
+    private static void LoadAll_Prefix(ref string path)
+    {
+        path = NormalizePath(path);
     }
 
     [HarmonyPostfix]
@@ -210,22 +222,7 @@ public static class ResourcesPatch
     })]
     private static void Load_Prefix(ref string path)
     {
-        if (!path.Contains("..")) return;
-        string[] parts = path.Split('/');
-        List<string> new_parts = new List<string>(parts.Length);
-        for (int i = 0; i < parts.Length; i++)
-        {
-            if (parts[i] == ".." && new_parts.Count > 0)
-            {
-                new_parts.RemoveAt(new_parts.Count - 1);
-            }
-            else
-            {
-                new_parts.Add(parts[i]);
-            }
-        }
-
-        path = string.Join("/", new_parts);
+        path = NormalizePath(path);
     }
 
     [HarmonyPostfix]

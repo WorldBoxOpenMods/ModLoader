@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace NeoModLoader.General.UI.Prefabs;
@@ -20,10 +21,10 @@ namespace NeoModLoader.General.UI.Prefabs;
 ///     value.text = $"{pItem.FloatVal:F2}";
 /// }); // Necessary
 /// slider_bar.tip_button.textOnClick = pItem.Id;
-/// slider_bar.tip_button.text_description_2 = pItem.Id + " Description";
+/// slider_bar.tip_button.textOnClickDescription = pItem.Id + " Description";
 /// </code>
 /// </example>
-public class SliderBar : APrefab<SliderBar>
+public class SliderBar : APrefab<SliderBar>, IPointerDownHandler, IEndDragHandler
 {
     [SerializeField] private Slider _slider;
 
@@ -62,6 +63,36 @@ public class SliderBar : APrefab<SliderBar>
         {
             SetSize(size);
         }
+    }
+
+    /// <summary>
+    /// Refer to <see cref="SliderExtended.OnPointerDown"/>: on mobile, show the tooltip when pressing the slider
+    /// </summary>
+    public void OnPointerDown(PointerEventData pEventData)
+    {
+        ScrollWindow.getCurrentWindow()?.scrollRect.StopMovement();
+        if (InputHelpers.mouseSupported)
+        {
+            return;
+        }
+        if (Input.touchCount >= 2)
+        {
+            Tooltip.hideTooltip();
+            return;
+        }
+        _tip_button?.showTooltipDefault();
+    }
+
+    /// <summary>
+    /// Refer to <see cref="SliderExtended.OnEndDrag"/>: hide the tooltip when the drag ends on mobile
+    /// </summary>
+    public void OnEndDrag(PointerEventData pEventData)
+    {
+        if (InputHelpers.mouseSupported)
+        {
+            return;
+        }
+        Tooltip.hideTooltip();
     }
 
     /// <summary>
