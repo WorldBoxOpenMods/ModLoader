@@ -45,7 +45,7 @@ public static class NativeLibraryManager
     [DllImport("libdl.so", EntryPoint = "dlsym",
         CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr AndroidDlSym(IntPtr handle, string symbol);
-    
+
     [DllImport("libSystem.B.dylib", EntryPoint = "dlopen")]
     static extern IntPtr MacosDlOpen(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
@@ -74,10 +74,10 @@ public static class NativeLibraryManager
     }
     private static readonly ConcurrentDictionary<string, NativeLibrary>
         Libraries = new();
-    
+
     private static string PlatformFolder;
     private static string SpecialPath;
-    
+
     [Serializable]
     private class LoadOrder
     {
@@ -147,7 +147,7 @@ public static class NativeLibraryManager
                     return handle;
                 };
                 break;
-            
+
             default:
                 PlatformFolder = null;
                 break;
@@ -204,10 +204,9 @@ public static class NativeLibraryManager
                 loadPath = Path.Combine(SpecialPath, Path.GetFileName(file));
                 File.Copy(file, loadPath, true);
             }
-            if (name.Contains("burst"))
-            {
-                BurstRuntime.LoadAdditionalLibrary(loadPath);
-            }
+            if (name.Contains("burst") && !BurstRuntime.LoadAdditionalLibrary(loadPath))
+                throw new InvalidOperationException($"Burst failed to register native library '{file}'.");
+
             IntPtr handle = Loadlib(loadPath, out string error);
             if (handle == IntPtr.Zero)
             {
