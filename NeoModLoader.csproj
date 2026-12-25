@@ -175,6 +175,10 @@
       <EmbeddedResource Include="resources\assemblies\MonoMod.RuntimeDetour.dll" />
       <None Remove="resources\assemblies\MonoMod.Utils.dll" />
       <EmbeddedResource Include="resources\assemblies\MonoMod.Utils.dll" />
+      <None Remove="resources\assemblies\Unity.Burst.dll" />
+      <EmbeddedResource Include="resources\assemblies\Unity.Burst.dll" />
+      <None Remove="resources\assemblies\Unity.Burst.Unsafe.dll" />
+      <EmbeddedResource Include="resources\assemblies\Unity.Burst.Unsafe.dll" />
       <None Remove="resources\assemblies\YamlDotNet.dll" />
       <EmbeddedResource Include="resources\assemblies\YamlDotNet.dll" />
       <None Remove="resources\assemblies\Facepunch.Steamworks.Posix.dll" />
