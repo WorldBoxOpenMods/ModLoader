@@ -33,6 +33,12 @@ public class SwitchButton : APrefab<SwitchButton>
         button.onClick.RemoveAllListeners();
         button.onClick.AddListener(() =>
         {
+            if (!InputHelpers.mouseSupported && !Tooltip.isShowingFor(gameObject))
+            {
+                _tip_button?.showTooltipDefault();
+                return;
+            }
+
             value_update();
             Setup(!value, value_update);
         });

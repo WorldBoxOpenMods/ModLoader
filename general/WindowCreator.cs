@@ -50,11 +50,30 @@ public static class WindowCreator
             new Vector2(30, 0);
         window_background.Find("Scroll View/Viewport").localPosition = new Vector3(-131, 135);
 
-        AssetManager.window_library.add(new WindowAsset() {
-            id = pWindowID,
-            icon_path = pWindowIcon,
-        });
-        
+        WindowAsset windowAsset = AssetManager.window_library.getSimple(pWindowID);
+        if (windowAsset == null || windowAsset.getSprite() == null)
+        {
+            windowAsset = SetWindowIcon(pWindowID, windowAsset, pWindowIcon);
+        }
+
+        window._asset = windowAsset;
+
         return window;
+    }
+
+    internal static WindowAsset SetWindowIcon(string pWindowId, WindowAsset pAsset, string pIconPath)
+    {
+        if (pAsset == null)
+        {
+            return AssetManager.window_library.add(new WindowAsset { id = pWindowId, icon_path = pIconPath });
+        }
+
+        if (pAsset.icon_path != pIconPath)
+        {
+            pAsset.icon_path = pIconPath;
+            pAsset._cached_icon = null;
+        }
+
+        return pAsset;
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using JetBrains.Annotations;
 using NeoModLoader.services;
 using UnityEngine;
@@ -28,6 +29,41 @@ public static class PowerButtonCreator
     public static PowerButton CreateWindowButton([NotNull] string pId, [NotNull] string pWindowId,
         Sprite pIcon, [CanBeNull] Transform pParent = null, Vector2 pLocalPosition = default)
     {
+        return CreateWindowButton(pId, pWindowId, pIcon, pParent, pLocalPosition, null);
+    }
+
+    /// <summary>
+    /// Create a button used to open window
+    /// </summary>
+    /// <remarks>
+    ///     Please set "{pId}"[Necessary] and "{pId} Description"[Optional] in locale file and load it.
+    /// <para>Prototype comes from NCMS</para>
+    /// </remarks>
+    /// <param name="pId">PowerButton's name, determines title and desc key of tooltip</param>
+    /// <param name="pWindowId">Id of the window to open</param>
+    /// <param name="pIcon">The icon of the button</param>
+    /// <param name="pParent">Which transform the button attached to</param>
+    /// <param name="pLocalPosition">The button position in <paramref name="pParent"/></param>
+    /// <param name="pWindowIcon">Path to window image after "ui/Icons". If empty, an existing valid icon is kept, or a missing icon is derived from <paramref name="pIcon"/>.</param>
+    /// <returns>The PowerButton created</returns>
+    public static PowerButton CreateWindowButton([NotNull] string pId, [NotNull] string pWindowId,
+        Sprite pIcon, [CanBeNull] Transform pParent, Vector2 pLocalPosition, string pWindowIcon)
+    {
+        WindowAsset windowAsset = AssetManager.window_library.getSimple(pWindowId);
+        if (string.IsNullOrEmpty(pWindowIcon) && (windowAsset == null || windowAsset.getSprite() == null))
+        {
+            pWindowIcon = FindWindowIcon(pIcon);
+        }
+
+        if (!string.IsNullOrEmpty(pWindowIcon))
+        {
+            windowAsset = WindowCreator.SetWindowIcon(pWindowId, windowAsset, pWindowIcon);
+            if (ScrollWindow._all_windows.TryGetValue(pWindowId, out ScrollWindow window))
+            {
+                window._asset = windowAsset;
+            }
+        }
+
         PowerButton prefab = ResourcesFinder.FindResource<PowerButton>("world_laws");
 
         bool found_active = prefab.gameObject.activeSelf;
@@ -65,6 +101,38 @@ public static class PowerButtonCreator
 
         obj.gameObject.SetActive(true);
         return obj;
+    }
+
+    // Reverse-look up the icon path from SpriteTextureLoader's cached_sprites by the sprite reference,
+    // then convert it into an icon_path relative to "ui/Icons", following the same convention as
+    // WindowAsset.getSprite() (which always loads "ui/Icons/" + icon_path and relies on ResourcesPatch
+    // to normalize "../" segments at load time).
+    private static string FindWindowIcon(Sprite pIcon)
+    {
+        if (pIcon == null) return null;
+
+        foreach (KeyValuePair<string, Sprite> pair in SpriteTextureLoader._cached_sprites)
+        {
+            if (pair.Value != pIcon) continue;
+
+            string normalized = NeoModLoader.utils.ResourcesPatch.NormalizePath(pair.Key);
+            const string iconsPrefix = "ui/icons/";
+            if (normalized.StartsWith(iconsPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return normalized.Substring(iconsPrefix.Length);
+            }
+
+            if (normalized.StartsWith("ui/", StringComparison.OrdinalIgnoreCase))
+            {
+                // e.g. "ui/special/xxx" -> "../special/xxx"
+                return "../" + normalized.Substring("ui/".Length);
+            }
+
+            // e.g. "icons/xxx" (resource root) -> "../../icons/xxx"
+            return "../../" + normalized;
+        }
+
+        return null;
     }
 
     /// <summary>
