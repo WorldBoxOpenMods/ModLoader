@@ -166,11 +166,11 @@ public class MCPService : IDisposable
         }
     }
     [Description("Checks if NeoModLoader MCP Service is active. (No response = not active)")]
-    public static string GETMCPStatus() => "NeoModLoader MCP is running.";
+    public static string GETMCPStatus() => "NeoModLoader MCP is running. Refer to the documentation https://markamibox.github.io/worldbox-modding-box/#/index to learn more about Worldbox modding";
 
     [Description("Gets the active mod declare (the mod that is using this service)")]
     public string GetDeclare() => Declare.Name;
-    [Description("Reloads your IReloadable Mod and returns its status")]
+    [Description("Reloads your IReloadable Mod and returns its status. also recompiles hotfixable methods")]
     public string ReloadMod()
     {
         if (!ModReloadService.CanReload(Declare))
