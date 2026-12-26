@@ -133,11 +133,11 @@ internal static class ModManagerService
     }
 
     /// <summary>
-    ///     Hot reload is a developer tool: offered only in the game's developer mode, as before.
+    ///     Hot reload is a developer tool: offered only in the game's developer mode, as before. NO IT FUCKING ISNT. I DONT WANT TO MAKE WORLDBOX THINK ITS IN THE UNITY EDITOR JUST TO RELOAD MY MOD!!!
     /// </summary>
     public static bool CanReload(ModDeclare pMod)
     {
-        return Config.isEditor && ModReloadService.CanReload(pMod);
+        return ModReloadService.CanReload(pMod);
     }
 
     /// <summary>

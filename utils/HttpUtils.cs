@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using NeoModLoader.services;
 
 namespace NeoModLoader.utils;
@@ -10,6 +11,7 @@ namespace NeoModLoader.utils;
 /// </summary>
 public static class HttpUtils
 {
+    public const string LocalHost = "127.0.0.1";
     /// <summary>
     /// 
     /// </summary>
@@ -126,5 +128,82 @@ public static class HttpUtils
         }
 
         return result;
+    }
+    public static async Task ListenLoopAsync(
+        CancellationToken token,
+        HttpListener listener,
+        Func<string, HttpListenerResponse, Task> reader)
+    {
+        while (!token.IsCancellationRequested && listener is { IsListening: true })
+        {
+            try
+            {
+                var context = await listener.GetContextAsync().ConfigureAwait(false);
+                await Task.Run(() => HandleRequestAsync(context, reader), token);
+            }
+            catch (HttpListenerException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                LogService.LogErrorConcurrent($"HTTP Listen error: {ex.Message}");
+            }
+        }
+    }
+    private static async Task WriteJsonRpcErrorAsync(
+        HttpListenerResponse response, HttpStatusCode status, int code, string message)
+    {
+        // `message` must be a constant string with nothing that needs JSON escaping.
+        string json = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":" + code +
+                      ",\"message\":\"" + message + "\"}}";
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+
+        response.StatusCode = (int)status;
+        response.ContentType = "application/json";
+        response.ContentLength64 = bytes.Length;
+        await response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+    }
+    public static async Task HandleRequestAsync(
+        HttpListenerContext context,
+        Func<string, HttpListenerResponse, Task> reader)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        try
+        {
+            if (request.HttpMethod != "POST")
+            {
+                response.StatusCode = (int)HttpStatusCode.MethodNotAllowed;
+                return;
+            }
+
+            string body;
+            using (var streamReader = new StreamReader(request.InputStream, request.ContentEncoding))
+            {
+                body = await streamReader.ReadToEndAsync().ConfigureAwait(false);
+            }
+
+            // Await the async task before finally closes the response
+            await reader(body, response).ConfigureAwait(false);
+        }
+        catch (JsonException ex)
+        {
+            LogService.LogErrorConcurrent($"HTTP Request parse error: {ex.Message}");
+            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.BadRequest, -32700, "Parse error").ConfigureAwait(false); } catch { }
+        }
+        catch (Exception ex)
+        {
+            LogService.LogErrorConcurrent($"HTTP Request error: {ex.Message}");
+            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.InternalServerError, -32603, "Internal error").ConfigureAwait(false); } catch { }
+        }
+        finally
+        {
+            try { response.Close(); } catch { }
+        }
     }
 }
