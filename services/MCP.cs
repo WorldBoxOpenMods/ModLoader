@@ -29,7 +29,7 @@ public class MCPService : IDisposable
     /// creates a new MCPService. Hosts a server at http://127.0.0.1/<paramref name="port"/>/<paramref name="path"/>
     /// </summary>
     /// <param name="Active">Your mod declare.</param>
-    /// <param name="CustomTools">any classes containg MCP tool methods you add. these methods must be public and have a <see cref="DescriptionAttribute"/> attribute</param>
+    /// <param name="CustomTools">any classes containg MCP tool methods you add. these methods must be public, static and have a <see cref="DescriptionAttribute"/> attribute</param>
     /// <param name="Logger">a logger for the MCP server</param>
     /// <param name="port">the port number of the server. by default it is 5050</param>
     /// <param name="path">the path of the server. by default it is nml</param>
@@ -85,8 +85,8 @@ public class MCPService : IDisposable
         using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
 
         try
-        {
-            server.RunAsync(reqCts.Token);
+        { 
+            _= server.RunAsync(reqCts.Token);
 
             response.StatusCode = message is JsonRpcRequest
                 ? (int)HttpStatusCode.OK
@@ -109,7 +109,7 @@ public class MCPService : IDisposable
             await server.DisposeAsync().ConfigureAwait(false);
         }
     }
-    public Task<T> RunAsync<T>(Func<Task<T>> asyncFunc)
+    Task<T> RunAsync<T>(Func<Task<T>> asyncFunc)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         Requests.Enqueue(async void () =>
@@ -137,6 +137,9 @@ public class MCPService : IDisposable
         }
     }
     readonly ConcurrentQueue<Action> Requests = new();
+    /// <summary>
+    /// Ends the MCP Session
+    /// </summary>
     public void Dispose()
     {
         try
@@ -176,15 +179,39 @@ public class MCPService : IDisposable
         }
         return ModReloadService.ReloadMod(Declare) ? "Successfully reloaded" : "Failed to reload!";
     }
+    
+    [Description(@"Calls a static method in your mod, where MethodSignature is ""NameSpace.Class:Method"" arguments will always arrive as System.Text.Json.JsonElement. the returning object will be serialized as a JSON with only its public properties.")]
+    public object CallModMethod(string MethodSignature, object[] arguments)
+    {
+         string[] Sig = MethodSignature.Split(':');
+         if (!WorldBoxMod.TryGetLoadedMod(Declare, out var mod))
+         {
+             throw new McpException("failed to find main mod class. this shouldnt happen");
+         }
+         var method = mod.GetType().Assembly.GetType(Sig[0])
+             ?.GetMethod(Sig[1], BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+         if (method == null)
+         {
+             throw new McpException($"failed to find Mod Method with signature {MethodSignature}");
+         }
+         if (method.GetParameters().Length != arguments.Length)
+         {
+             throw new McpException($"methods argument count mismatch! expected {method.GetParameters().Length}, got {arguments.Length}");
+         }
+         return method.Invoke(null, arguments);
+    }
     private const int MaxLogLines = 300;
     private static readonly Queue<string> RecentLogs = new();
     static MCPService()
     {
         Application.logMessageReceivedThreaded += OnLog;
     }
-
     private static void OnLog(string condition, string stackTrace, LogType type)
     {
+        if (!tracklogs)
+        {
+            return;
+        }
         string line = $"[{type}] {condition}";
         lock (RecentLogs)
         {
@@ -202,8 +229,7 @@ public class MCPService : IDisposable
         foreach (var pair in WorldBoxMod.AllRecognizedMods)
         {
             ModDeclare d = pair.Key;
-            sb.AppendLine($"{d.Name} | uid={d.UID} | version={d.Version} | state={pair.Value} | " +
-                          $"enabled={!utils.ModInfoUtils.isModDisabled(d.UID)}");
+            sb.AppendLine($"{d.Name} | uid={d.UID} | version={d.Version} | state={pair.Value}");
         }
 
         return sb.Length == 0 ? "No mods recognized." : sb.ToString();
@@ -263,7 +289,14 @@ public class MCPService : IDisposable
         return "logged";
     }
 
-    [Description("Gets the most recent Unity log lines (newest last). Optionally keep only lines containing a filter text.")]
+    private static bool tracklogs = false;
+    [Description("defines weather to track logs or not for GetRecentLogs")]
+    public static string TrackLogs(bool Track)
+    {
+        tracklogs = Track;
+        return Track ? "Tracking Logs" : "Stopped Tracking Logs!";
+    }
+    [Description("Gets the most recent Unity log lines (newest last). Optionally keep only lines containing a filter text. TrackLogs must be enabled first.")]
     public static string GetRecentLogs(int count = 50, string filter = null)
     {
         if (count < 1) count = 1;

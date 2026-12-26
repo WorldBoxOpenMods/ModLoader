@@ -139,7 +139,7 @@ public static class HttpUtils
             try
             {
                 var context = await listener.GetContextAsync().ConfigureAwait(false);
-                await Task.Run(() => HandleRequestAsync(context, token, reader), token);
+                await Task.Run(() => HandleRequestAsync(context, reader), token);
             }
             catch (HttpListenerException) when (token.IsCancellationRequested)
             {
@@ -170,7 +170,6 @@ public static class HttpUtils
     }
     public static async Task HandleRequestAsync(
         HttpListenerContext context,
-        CancellationToken appToken,
         Func<string, HttpListenerResponse, Task> reader)
     {
         var request = context.Request;
