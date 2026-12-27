@@ -1,9 +1,11 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using HarmonyLib;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -135,7 +137,24 @@ public class MCPService : IDisposable
         {
             request();
         }
+        if (left != -1) //FPS measure
+        {
+            if (frames++ < 0) return;
+            float time = Time.unscaledDeltaTime;
+            sum += time;
+            worst = Mathf.Max(worst, time);
+            if (sum < left) return;
+            FPSProbe.TrySetResult($"{frames / sum:0.0} fps, mean {sum / frames * 1000:0.00} ms, worst {worst * 1000:0.00} ms, {frames} frames, vsync {QualitySettings.vSyncCount}, limit {Application.targetFrameRate}");
+            left = -1;
+            sum = 0;
+            worst = 0;
+            frames = -1;
+        }
     }
+    readonly TaskCompletionSource<string> FPSProbe = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public float left = -1;
+    float sum, worst;
+    int frames = -1;
     readonly ConcurrentQueue<Action> Requests = new();
     /// <summary>
     /// Ends the MCP Session
@@ -180,7 +199,7 @@ public class MCPService : IDisposable
         return ModReloadService.ReloadMod(Declare) ? "Successfully reloaded" : "Failed to reload!";
     }
     
-    [Description(@"Calls a static method in your mod, where MethodSignature is ""NameSpace.Class:Method"" arguments will always arrive as System.Text.Json.JsonElement. the returning object will be serialized as a JSON with only its public properties.")]
+    [Description(@"Calls a static method in your mod, where MethodSignature is ""NameSpace.Class:Method"" arguments will always arrive as System.Text.Json.JsonElement. the returning object will be serialized as a JSON with only its public properties, unless its a string or primitive type")]
     public object CallModMethod(string MethodSignature, object[] arguments)
     {
          string[] Sig = MethodSignature.Split(':');
@@ -200,26 +219,7 @@ public class MCPService : IDisposable
          }
          return method.Invoke(null, arguments);
     }
-    private const int MaxLogLines = 300;
-    private static readonly Queue<string> RecentLogs = new();
-    static MCPService()
-    {
-        Application.logMessageReceivedThreaded += OnLog;
-    }
-    private static void OnLog(string condition, string stackTrace, LogType type)
-    {
-        if (!tracklogs)
-        {
-            return;
-        }
-        string line = $"[{type}] {condition}";
-        lock (RecentLogs)
-        {
-            RecentLogs.Enqueue(line.Length > 2000 ? line.Substring(0, 2000) + "..." : line);
-            while (RecentLogs.Count > MaxLogLines) RecentLogs.Dequeue();
-        }
-    }
-
+    
     // ------------------------------------------------------------------ NeoModLoader
 
     [Description("Lists every mod NeoModLoader recognizes, with its uid, version, load state and whether it is enabled.")]
@@ -287,29 +287,6 @@ public class MCPService : IDisposable
     {
         LogService.LogError(message);
         return "logged";
-    }
-
-    private static bool tracklogs = false;
-    [Description("defines weather to track logs or not for GetRecentLogs")]
-    public static string TrackLogs(bool Track)
-    {
-        tracklogs = Track;
-        return Track ? "Tracking Logs" : "Stopped Tracking Logs!";
-    }
-    [Description("Gets the most recent Unity log lines (newest last). Optionally keep only lines containing a filter text. TrackLogs must be enabled first.")]
-    public static string GetRecentLogs(int count = 50, string filter = null)
-    {
-        if (count < 1) count = 1;
-        if (count > MaxLogLines) count = MaxLogLines;
-        string[] lines;
-        lines = RecentLogs.ToArray();
-        IEnumerable<string> query = lines;
-
-        if (!string.IsNullOrEmpty(filter))
-            query = query.Where(l => l.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
-        string[] all = query.ToArray();
-        string[] picked = all.Skip(Math.Max(0, all.Length - count)).ToArray();
-        return picked.Length == 0 ? "No matching log lines." : string.Join("\n", picked);
     }
     // ------------------------------------------------------------------ Unity
 
@@ -384,16 +361,227 @@ public class MCPService : IDisposable
         return current;
     }
 
-    // ------------------------------------------------------------------ WorldBox
-
-    [Description("Gets the state of the loaded WorldBox world: name, size, year, pause state and counts of units, cities, kingdoms and buildings.")]
-    public static string GetWorldInfo()
+    [Description("uses a GodPower. if it requires a worldtile, provide X and Y. otherwise keep them 0")]
+    public static string UsePower(string ID, int X, int Y)
     {
-        MapBox world = MapBox.instance;
-        if (world == null || world.map_stats == null) return "No world is loaded.";
-        return $"WorldName: {world.map_stats.name}\nSize: {MapBox.width}x{MapBox.height}\n" +
-               $"Year: {world.map_stats.history_current_year}\nWorldTime: {world.map_stats.world_time:F1}\n" +
-               $"Paused: {world._is_paused}\nUnits: {world.units?.Count}\nCities: {world.cities?.list.Count}\n" +
-               $"Kingdoms: {world.kingdoms?.list.Count}\nBuildings: {world.buildings?.Count}";
+        GodPower power = AssetManager.powers.get(ID);
+        if (power == null)
+        {
+            return $"GodPower {ID} not found!";
+        }
+        return power.click_power_action(World.world.GetTile(X, Y), power)
+            ? "Power returned true"
+            : "Power returned false";
+    }
+    // for: testing a change in another reloadable mod. can go wrong: only [Hotfixable] methods change, a compile error leaves the old code running
+    [Description("Recompiles and reloads any loaded IReloadable mod by its uid (see ListLoadedMods). ReloadMod only does the mod that hosts this server.")]
+    public static string ReloadModByUid(string uid) 
+    {
+        foreach (IMod mod in WorldBoxMod.LoadedMods)
+        {
+            if (mod.GetDeclaration().UID != uid) continue;
+            if (mod is not IReloadable) return uid + " is not IReloadable";
+            return ModReloadService.ReloadMod(mod.GetDeclaration()) ? "reloaded " + uid : "failed to reload " + uid + ", see ReadLogFile";
+        }
+        return "no loaded mod with uid " + uid;
+    }
+ 
+    // for: errors with their stack trace, also the ones from before the server started. can go wrong: a log that is being written can end in half a line
+    [Description("Reads the end of Unity's Player.log. filter keeps lines containing it, after adds that many lines behind each match (stack traces). Try filter=Exception after=15.")]
+    public static string ReadLogFile(int lines = 80, string filter = null, int after = 0) 
+    {
+        using var file = new FileStream(Application.consoleLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        file.Seek(-Math.Min(file.Length, 2_000_000), SeekOrigin.End);
+        string[] all = new StreamReader(file).ReadToEnd().Split('\n');
+        List<string> picked = new();
+        int left = 0;
+        foreach (string line in all)
+        {
+            if (string.IsNullOrEmpty(filter) || line.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0) left = after + 1;
+            if (left-- > 0) picked.Add(line.TrimEnd());
+        }
+        return string.Join("\n", picked.Skip(Math.Max(0, picked.Count - Math.Min(Math.Max(lines, 1), 500))));
+    }
+    static bool NoWorld => !Config.game_loaded || Config.worldLoading || World.world == null;
+    // for: is the world ready, how big, how fast. can go wrong: nothing
+    [Description("World facts: map size, units, buildings, cities, kingdoms, year, speed, paused, loading, and the speed ids SetSpeed takes.")]
+    public static string GetSimState() => NoWorld
+        ? $"no world ready (game_loaded={Config.game_loaded}, loading={Config.worldLoading})"
+        : $"map {MapBox.width}x{MapBox.height}\nunits {World.world.units.Count}\nbuildings {World.world.buildings.Count}\ncities {World.world.cities.Count}\n" +
+          $"kingdoms {World.world.kingdoms.Count}\nyear {Date.getCurrentYear()}\nspeed {Config.time_scale_asset.id}\npaused {Config.paused}\n" +
+          $"speed ids: {string.Join(", ", AssetManager.time_scales.list.Select(a => a.id))}";
+ 
+    // for: the same test at another speed. can go wrong: changes the player's game, the fastest speeds make big worlds crawl
+    [Description("Sets the world speed by id (see GetSimState). Changes game state.")]
+    public static string SetSpeed(string id) 
+    {
+        if (!AssetManager.time_scales.has(id)) return "unknown speed id, see GetSimState";
+        Config.setWorldSpeed(id, true);
+        return "speed " + Config.time_scale_asset.id;
+    }
+ 
+    // for: stopping the world to look at it. can go wrong: the pause button of the UI may show the old state
+    [Description("Pauses or unpauses the world. Changes game state.")]
+    public static string SetPaused(bool paused)
+    {
+        Config.paused = paused;
+        return "paused " + Config.paused;
+    }
+ 
+    // for: the same start for every test. can go wrong: EVERYTHING UNSAVED IN THE OPEN WORLD IS LOST. loading takes seconds, wait with GetSimState
+    [Description("Loads the save in a slot. The open world is NOT saved first. Returns at once, poll GetSimState until the world is ready.")]
+    public static string LoadSaveSlot(int slot) 
+    {
+        if (!SaveManager.doesSaveExist(SaveManager.getSlotSavePath(slot))) return "no save in slot " + slot;
+        SaveManager.setCurrentSlot(slot);
+        World.world.save_manager.startLoadSlot();
+        return "loading slot " + slot;
+    }
+ 
+    // for: getting ids for GetObject. can go wrong: the order is the game's, not sorted
+    [Description("Lists ids and names of living things. kind: unit, city, kingdom or building.")]
+    public static string ListObjects(string kind, int count = 20, int skip = 0) 
+    {
+        if (NoWorld) return "no world ready";
+        IEnumerable<NanoObject> list = kind switch
+        {
+            "unit" => World.world.units.getSimpleList(),
+            "city" => World.world.cities.list,
+            "kingdom" => World.world.kingdoms.list,
+            "building" => World.world.buildings.getSimpleList(),
+            _ => null
+        };
+        if (list == null) return "kind is unit, city, kingdom or building";
+        return string.Join("\n", list.Where(o => o.isAlive()).Skip(skip).Take(Math.Min(count, 200)).Select(Describe));
+    }
+ 
+    // for: what one unit / city / building is right now. can go wrong: a dead object may already be reused for a new one
+    [Description("Summary of one unit, city, kingdom or building by id. For more fields use ReadPath.")]
+    public static string GetObject(string kind, long id) 
+    {
+        if (NoWorld) return "no world ready";
+        NanoObject found = Find(kind, id);
+        return found == null ? $"no {kind} with id {id}" : Describe(found);
+    }
+ 
+    static NanoObject Find(string kind, long id) => kind switch
+    {
+        "unit" => World.world.units.get(id),
+        "city" => World.world.cities.get(id),
+        "kingdom" => World.world.kingdoms.get(id),
+        "building" => World.world.buildings.get(id),
+        _ => null
+    };
+ 
+    static string Describe(NanoObject thing) => thing switch
+    {
+        Actor a => $"unit {a.getID()} | {a.getName()} | {a.asset.id} | age {a.getAge()} | health {a.getHealth()} | tile {a.current_tile?.x},{a.current_tile?.y} | kingdom {a.kingdom?.name} | city {a.city?.name} | alive {a.isAlive()}",
+        City c => $"city {c.getID()} | {c.name} | people {c.getPopulationPeople()} | buildings {c.countBuildings()} | zones {c.countZones()} | alive {c.isAlive()}",
+        Kingdom k => $"kingdom {k.getID()} | {k.name} | people {k.getPopulationPeople()} | alive {k.isAlive()}",
+        Building b => $"building {b.getID()} | {b.asset.id} | tile {b.current_tile?.x},{b.current_tile?.y} | kingdom {b.kingdom?.name} | usable {b.isUsable()} | alive {b.isAlive()}",
+        _ => thing.ToString()
+    };
+ 
+    // for: looking at any value without writing a tool for it. can go wrong: fields only (a property could change something), big lists show the first 20
+    [Description("Reads fields by path, read only. Start: world, unit:ID, city:ID, kingdom:ID, building:ID or type:ClassName (static fields). Then .field, .index or .key. Example: unit:12.data.health")]
+    public static string ReadPath(string path) 
+    {
+        string[] parts = path.Split('.');
+        string[] root = parts[0].Split(':');
+        object value = null;
+        Type type = null; // only set for a type: root
+        if (root[0] == "type") type = AccessTools.TypeByName(root[1]);
+        else if (NoWorld) return "no world ready";
+        else value = root[0] == "world" ? World.world : Find(root[0], long.Parse(root[1]));
+        if (value == null && type == null) return "nothing at " + parts[0];
+        for (int i = 1; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            if (value is IList list && int.TryParse(part, out int index)) value = list[index];
+            else if (value is IDictionary dict) value = dict[Convert.ChangeType(part, dict.GetType().GetGenericArguments()[0])];
+            else if (value is ICollection collection && part == "Count") value = collection.Count;
+            else
+            {
+                FieldInfo field = AccessTools.Field(value?.GetType() ?? type, part);
+                if (field == null) return $"no field '{part}'";
+                value = field.GetValue(field.IsStatic ? null : value);
+            }
+            if (value == null) return $"'{part}' is null";
+        }
+        return value == null ? Dump(type, null) : Dump(value.GetType(), value);
+    }
+ 
+    static string Dump(Type type, object value)
+    {
+        if (value is string || type.IsPrimitive || type.IsEnum || value is decimal) return value.ToString();
+        StringBuilder text = new(type.Name + "\n");
+        if (value is IEnumerable items)
+        {
+            if (value is ICollection collection) text.AppendLine("Count " + collection.Count);
+            foreach (object item in items.Cast<object>().Take(20)) text.AppendLine(Short(item));
+        }
+        else
+            for (Type t = type; t != null && t != typeof(object); t = t.BaseType)
+                foreach (FieldInfo field in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                    if (value != null || field.IsStatic) text.AppendLine($"{field.FieldType.Name} {field.Name} = {Short(field.GetValue(value))}");
+        return text.ToString();
+    }
+    static string Short(object value)
+    {
+        string text = value is ICollection c ? $"{value.GetType().Name} Count {c.Count}" : value?.ToString() ?? "null";
+        return text.Length > 100 ? text.Substring(0, 100) + "..." : text;
+    }
+ 
+    // for: "is my patch even there, and who else patches this". can go wrong: a wrong name finds nothing
+    [Description("Lists the Harmony patches on a method: ClassName and MethodName of the game or a mod.")]
+    public static string GetPatches(string className, string methodName) 
+    {
+        Type type = AccessTools.TypeByName(className);
+        if (type == null) return "no class " + className;
+        StringBuilder text = new();
+        foreach (MethodInfo method in AccessTools.GetDeclaredMethods(type).Where(m => m.Name == methodName))
+        {
+            text.AppendLine(method.ToString());
+            Patches patches = Harmony.GetPatchInfo(method);
+            if (patches == null) { text.AppendLine("  not patched"); continue; }
+            foreach (var (label, group) in new[] { ("prefix", patches.Prefixes), ("postfix", patches.Postfixes), ("transpiler", patches.Transpilers), ("finalizer", patches.Finalizers) })
+                foreach (Patch patch in group)
+                    text.AppendLine($"  {label} {patch.PatchMethod.DeclaringType?.FullName}.{patch.PatchMethod.Name} ({patch.owner})");
+        }
+        return text.Length == 0 ? "no method " + methodName : text.ToString();
+    }
+ 
+    // for: the game's own times. can go wrong: benchmarking itself costs a little and stays on until enable=false. a row that did not run keeps its old time
+    [Description("The game's own benchmark rows of a group (game_total, actors, buildings, sim_zones ...), last frame in ms. The first call switches benchmarking on: call again.")]
+    public static string GetBenchmarks(string group = "game_total", bool enable = true) 
+    {
+        bool was = Bench.bench_enabled;
+        Bench.bench_enabled = enable;
+        if (!enable) return "benchmarking off";
+        if (!was) return "benchmarking was off, now on. call again";
+        var rows = Bench.getGroup(group).dict_data.Values.OrderByDescending(d => d.latest_result).ToList();
+        return rows.Count == 0 ? "no rows in group " + group : string.Join("\n", rows.Select(d => $"{d.id} {d.latest_result * 1000:0.000}"));
+    }
+ 
+    // for: the agent seeing the screen. can go wrong: the file is there one frame later, not at once
+    [Description("Saves a screenshot as png and returns the path.")]
+    public static string Screenshot(string name = "mcp") 
+    {
+        string folder = Path.Combine(Application.persistentDataPath, "mcp_screenshots");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, Path.GetFileName(name) + ".png"); // GetFileName: a caller can not write anywhere else
+        ScreenCapture.CaptureScreenshot(path);
+        return path;
+    }
+    // for: before / after numbers. can go wrong: vsync or the fps limit hide the gain, a window in the background can be slowed down by the system
+    [Description("Measures frames for some seconds (1 to 30): fps, mean and worst frame time.")]
+    public Task<string> MeasureFps(float seconds = 5)
+    {
+        if (left != -1)
+        {
+            return Task.FromResult("FPS is already being measured!");
+        }
+        left = seconds;
+        return FPSProbe.Task;
     }
 }

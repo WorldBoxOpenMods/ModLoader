@@ -136,6 +136,9 @@
       <Reference Include="UnityEngine.JSONSerializeModule">
         <HintPath>assembly-dependencies\UnityEngine.JSONSerializeModule.dll</HintPath>
       </Reference>
+      <Reference Include="UnityEngine.ScreenCaptureModule">
+        <HintPath>assembly-dependencies\UnityEngine.ScreenCaptureModule.dll</HintPath>
+      </Reference>
       <Reference Include="UnityEngine.TextCoreModule">
         <HintPath>assembly-dependencies\UnityEngine.TextCoreModule.dll</HintPath>
       </Reference>
