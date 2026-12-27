@@ -31,7 +31,7 @@ public class MCPService : IDisposable
     /// creates a new MCPService. Hosts a server at http://127.0.0.1/<paramref name="port"/>/<paramref name="path"/>
     /// </summary>
     /// <param name="Active">Your mod declare.</param>
-    /// <param name="CustomTools">any classes containg MCP tool methods you add. these methods must be public, static and have a <see cref="DescriptionAttribute"/> attribute</param>
+    /// <param name="CustomTools">any classes containg MCP tool methods you add. these methods must be public, static and have a <see cref="DescriptionAttribute"/> attribute. they should not have non-primitive arguments or return type</param>
     /// <param name="Logger">a logger for the MCP server</param>
     /// <param name="port">the port number of the server. by default it is 5050</param>
     /// <param name="path">the path of the server. by default it is nml</param>
