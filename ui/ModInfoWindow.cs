@@ -33,17 +33,7 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
     static ModHubToolbar CustomBar;
     public static void ShowWindow(ModDeclare pMod)
     {
-        if (CustomBar != null)
-        {
-            DestroyImmediate(CustomBar.gameObject);
-        }
         Instance.mod = pMod;
-        if(WorldBoxMod.TryGetLoadedMod(pMod, out IMod loadedMod) && loadedMod is ICustomizable customizable)
-        {
-            CustomBar = ModHubToolbar.Create(Instance.frame.transform, "CustomModToolbar");
-            CustomBar.transform.SetSiblingIndex(Instance.frame.Footer.transform.GetSiblingIndex());
-            customizable.OnInfoOpen(CustomBar);
-        }
         ScrollWindow.showWindow(WindowId);
     }
 
@@ -63,6 +53,16 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
 
     private void ShowMod()
     {
+        if (CustomBar)
+        {
+            DestroyImmediate(CustomBar.gameObject);
+        }
+        if(WorldBoxMod.TryGetLoadedMod(mod, out IMod loadedMod) && loadedMod is ICustomizable customizable)
+        {
+            CustomBar = ModHubToolbar.Create(frame.transform, "CustomModToolbar");
+            CustomBar.transform.SetSiblingIndex(frame.Footer.transform.GetSiblingIndex());
+            customizable.OnInfoOpen(CustomBar);
+        }
         InstalledMod installed = ModManagerService.Describe(mod);
         bool from_workshop = InstalledMod.TryGetWorkshopId(mod.FolderPath, CoreConstants.GameId, out workshop_id);
 
