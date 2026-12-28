@@ -137,24 +137,7 @@ public class MCPService : IDisposable
         {
             request();
         }
-        if (left != -1) //FPS measure
-        {
-            if (frames++ < 0) return;
-            float time = Time.unscaledDeltaTime;
-            sum += time;
-            worst = Mathf.Max(worst, time);
-            if (sum < left) return;
-            FPSProbe.TrySetResult($"{frames / sum:0.0} fps, mean {sum / frames * 1000:0.00} ms, worst {worst * 1000:0.00} ms, {frames} frames, vsync {QualitySettings.vSyncCount}, limit {Application.targetFrameRate}");
-            left = -1;
-            sum = 0;
-            worst = 0;
-            frames = -1;
-        }
     }
-    readonly TaskCompletionSource<string> FPSProbe = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public float left = -1;
-    float sum, worst;
-    int frames = -1;
     readonly ConcurrentQueue<Action> Requests = new();
     /// <summary>
     /// Ends the MCP Session
@@ -574,14 +557,9 @@ public class MCPService : IDisposable
         return path;
     }
     // for: before / after numbers. can go wrong: vsync or the fps limit hide the gain, a window in the background can be slowed down by the system
-    [Description("Measures frames for some seconds (1 to 30): fps, mean and worst frame time.")]
-    public Task<string> MeasureFps(float seconds = 5)
+    [Description("Gets the current FPS")]
+    public string GetFPS()
     {
-        if (left != -1)
-        {
-            return Task.FromResult("FPS is already being measured!");
-        }
-        left = seconds;
-        return FPSProbe.Task;
+        return $"FPS: {FPS.fps}";
     }
 }
