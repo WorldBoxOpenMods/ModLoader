@@ -35,7 +35,7 @@ internal static class ModReloadUtils
     private static Dictionary<MethodDefinition, MethodInfo> _generated_methods_by_definition = new();
 
     private static Dictionary<Type, MethodInfo> _emit_method_cache = new();
-
+    private static readonly HashSet<string> _has_start_dll = new();
     private static readonly Dictionary<MethodInfo, Detour> _replacement_detours = new();
     private static readonly Dictionary<MethodInfo, MethodInfo> _replacement_methods = new();
     private static readonly List<object> _generated_wrapper_delegates = new();
@@ -63,15 +63,6 @@ internal static class ModReloadUtils
         _old_field_definitions_by_identity.Clear();
         _generated_methods_by_definition.Clear();
         _new_runtime_assembly = null;
-        _generated_wrapper_delegates.Clear();
-        _generated_wrapper_types.Clear();
-        foreach (var detour in _replacement_detours.Values)
-        {
-            detour.Dispose();
-        }
-
-        _replacement_detours.Clear();
-        _replacement_methods.Clear();
 
         if (!File.Exists(_new_compiled_dll_path))
         {
@@ -84,7 +75,9 @@ internal static class ModReloadUtils
             File.Delete(_new_compiled_pdb_path + ".bak");
         }
 
-        File.Copy(_new_compiled_dll_path, _new_compiled_dll_path + ".bak", true);
+        if (_has_start_dll.Add(_mod_declare.UID)) // first reload: this is still the dll that the game runs
+                   File.Copy(_new_compiled_dll_path, _new_compiled_dll_path + ".bak", true);
+        _old_assembly_definition = AssemblyDefinition.ReadAssembly(_new_compiled_dll_path + ".bak");
         _old_assembly_definition = AssemblyDefinition.ReadAssembly(_new_compiled_dll_path + ".bak");
 
 
@@ -1175,7 +1168,13 @@ internal static class ModReloadUtils
                 return false;
             }
         }
-
+        foreach (var method in _replacement_detours.Keys.ToList())
+        {
+            if (method.Module.Assembly != _mod.GetType().Assembly) continue; // the changes of another mod
+            _replacement_detours[method].Dispose();
+            _replacement_detours.Remove(method);
+            _replacement_methods.Remove(method);
+        }
         List<MethodInfo> applied_methods = new();
 
         // Methods that could not be generated (e.g. bodies referencing compiler-generated
