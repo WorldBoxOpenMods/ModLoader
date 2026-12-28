@@ -78,7 +78,6 @@ internal static class ModReloadUtils
         if (_has_start_dll.Add(_mod_declare.UID)) // first reload: this is still the dll that the game runs
                    File.Copy(_new_compiled_dll_path, _new_compiled_dll_path + ".bak", true);
         _old_assembly_definition = AssemblyDefinition.ReadAssembly(_new_compiled_dll_path + ".bak");
-        _old_assembly_definition = AssemblyDefinition.ReadAssembly(_new_compiled_dll_path + ".bak");
 
 
         return true;
