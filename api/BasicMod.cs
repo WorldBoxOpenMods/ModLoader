@@ -1,5 +1,6 @@
 using NeoModLoader.constants;
 using NeoModLoader.services;
+using NeoModLoader.ui.prefabs;
 using UnityEngine;
 
 namespace NeoModLoader.api;

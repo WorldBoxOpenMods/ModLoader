@@ -28,18 +28,28 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
     private Text author;
     private Text notice;
     private Text description;
-    private SimpleButton workshop_button;
-    private SimpleButton unsubscribe_button;
-
+    private ModHubFrame frame;
+    private SimpleButton workshop_button, unsubscribe_button;
+    static ModHubToolbar CustomBar;
     public static void ShowWindow(ModDeclare pMod)
     {
+        if (CustomBar != null)
+        {
+            DestroyImmediate(CustomBar.gameObject);
+        }
         Instance.mod = pMod;
+        if(WorldBoxMod.TryGetLoadedMod(pMod, out IMod loadedMod) && loadedMod is ICustomizable customizable)
+        {
+            CustomBar = ModHubToolbar.Create(Instance.frame.transform, "CustomModToolbar");
+            CustomBar.transform.SetSiblingIndex(Instance.frame.Footer.transform.GetSiblingIndex());
+            customizable.OnInfoOpen(CustomBar);
+        }
         ScrollWindow.showWindow(WindowId);
     }
 
     protected override void Init()
     {
-        ModHubFrame frame = ModHubFrame.Create(BackgroundTransform, true);
+        frame = ModHubFrame.Create(BackgroundTransform, true);
         CreateHeader(frame.Header.transform);
         CreateBody();
         CreateButtons(frame.Footer);

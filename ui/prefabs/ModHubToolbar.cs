@@ -8,7 +8,7 @@ using UnityEngine.UI;
 namespace NeoModLoader.ui.prefabs;
 
 /// <summary>One row of Mod Hub actions. Buttons and search fields use the existing NML prefabs.</summary>
-internal class ModHubToolbar : MonoBehaviour
+public class ModHubToolbar : MonoBehaviour
 {
     internal static ModHubToolbar Create(Transform pParent, string pName, float pHeight = 20)
     {
@@ -23,7 +23,7 @@ internal class ModHubToolbar : MonoBehaviour
         return obj.AddComponent<ModHubToolbar>();
     }
 
-    internal SimpleButton AddIcon(string pName, Sprite pIcon, UnityAction pOnClick, string pTooltipKey)
+    public SimpleButton AddIcon(string pName, Sprite pIcon, UnityAction pOnClick, string pTooltipKey)
     {
         SimpleButton button = SimpleButton.Instantiate(transform, pName: pName);
         button.Setup(pOnClick, pIcon, pSize: new Vector2(20, 20));
@@ -40,7 +40,7 @@ internal class ModHubToolbar : MonoBehaviour
     }
 
     /// <summary>Cycle through enum choices and keep the icon and localized description in sync.</summary>
-    internal SimpleButton AddChoice<T>(string pName, string pTooltipKey, Func<T> pGetValue, Action<T> pOnChanged,
+    public SimpleButton AddChoice<T>(string pName, string pTooltipKey, Func<T> pGetValue, Action<T> pOnChanged,
         Func<T, string> pIconName, string pDescriptionPrefix = null) where T : Enum
     {
         var values = (T[])Enum.GetValues(typeof(T));
@@ -62,7 +62,7 @@ internal class ModHubToolbar : MonoBehaviour
         return button;
     }
 
-    internal SimpleButton AddText(string pName, string pTextKey, UnityAction pOnClick, bool pPrimary = false)
+    public SimpleButton AddText(string pName, string pTextKey, UnityAction pOnClick, bool pPrimary = false)
     {
         SimpleButton button = SimpleButton.Instantiate(transform, pName: pName);
         button.Setup(pOnClick, null, LM.Get(pTextKey), new Vector2(60, 20));
@@ -78,14 +78,14 @@ internal class ModHubToolbar : MonoBehaviour
         return button;
     }
 
-    internal void AddSpacer()
+    public void AddSpacer()
     {
         var spacer = new GameObject("Spacer", typeof(RectTransform));
         spacer.transform.SetParent(transform, false);
         spacer.SetLayoutSize(pFlexibleWidth: 1);
     }
 
-    internal TextInput AddSearch(string pText, UnityAction<string> pOnChanged)
+    public TextInput AddSearch(string pText, UnityAction<string> pOnChanged)
     {
         TextInput search = TextInput.Instantiate(transform, pName: "Search");
         search.Setup(pText, null);

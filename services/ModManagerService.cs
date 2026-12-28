@@ -202,8 +202,7 @@ internal static class ModManagerService
             LogService.LogWarning($"Cannot open missing folder {pFolderPath}");
             return;
         }
-
-        Application.OpenURL(pFolderPath);
+        Application.OpenURL(new Uri(pFolderPath).AbsoluteUri);
     }
 
     private static DateTime GetLastChanged(string pFolderPath)
