@@ -176,7 +176,7 @@ public static class HttpUtils
         var response = context.Response;
         try
         {
-            if (request.HttpMethod != "POST" || request.Headers["Origin"] != null)
+            if (request.HttpMethod != "POST" || request.Headers["Origin"] != null || request.Url.Host is not ("127.0.0.1" or "localhost"))
             {
                 response.StatusCode = (int)HttpStatusCode.MethodNotAllowed;
                 return;
