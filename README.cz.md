@@ -35,23 +35,36 @@
 
 ### 内置 MCP 调试服务
 
-服务默认关闭。启动 WorldBox 时添加 `--debug` 可仅为本次运行开启。首次加载 NML 后，在游戏存档目录的 `mods_config/NeoModLoader.MCP.json` 中调整以下配置，重启游戏生效。
+MCP 默认关闭。直接给每个 WorldBox 副本传启动参数即可并行调试。两个副本可以共用同一份配置，命令行只影响当前进程。
+
+```sh
+./game-a/worldbox --debug=readonly
+./game-b/worldbox --debug=full
+```
+
+单独传 `--debug` 沿用配置中的权限。`--debug=off` 可为本次启动关闭服务。首次加载 NML 后，游戏存档目录中的 `mods_config/NeoModLoader.MCP.json` 默认为
 
 ```json
 {
   "enabled": false,
-  "port": 5050,
-  "gameWrites": false,
-  "debugToolboxControl": false
+  "port": 0,
+  "access": "readonly"
 }
 ```
 
-- `enabled` 设为 `true` 后每次启动都会开启服务。两种启动方式都使用配置中的权限。
-- 只读会话提供事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods` 和 `get_patches`。从 `list_mods` 获取已加载模组的对象句柄。
-- `gameWrites` 开启 `reload_mod_by_uid`。重载失败时保留上次成功的方法补丁。
-- `debugToolboxControl` 开启 C# 脚本、字段写入、方法调用、句柄释放和追踪启停。脚本拥有游戏进程的权限，可直接更改游戏状态，仅对可信客户端开启。
+- `enabled` 为 `true` 时自动启动服务。`port` 为 `0` 时由系统分配空闲端口。可用 `--mcp-port=5050` 为单个实例指定首选端口。首选端口已占用时会自动换用空闲端口。
+- `access` 支持下表中的四种权限。省略时兼容旧配置的 `gameWrites` 和 `debugToolboxControl`。
 
-NML 内置了全部 11 个 DebugToolbox 工具。游戏日志会显示会话文件位置。使用存档目录中 `nml-mcp-<进程号>.json` 的 `url` 和 `token` 配置 Streamable HTTP 客户端，每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌。
+| 权限 | 可用工具 |
+| --- | --- |
+| `readonly` | 事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods` 和 `get_patches` |
+| `reload` | 只读工具和 `reload_mod_by_uid`，失败时保留上次成功的方法补丁 |
+| `control` | 只读工具和 C# 脚本、字段写入、方法调用、句柄释放、追踪启停 |
+| `full` | 以上全部 14 个工具，含内置的 11 个 DebugToolbox 工具 |
+
+脚本拥有游戏进程的权限，仅对可信客户端启用 `control` 和 `full`。从 `list_mods` 获取已加载模组的对象句柄。
+
+每个进程在存档目录生成独立的 `nml-mcp-<进程号>.json`。用 `gamePath`、`pid` 和 `profile` 识别目标实例，使用同一文件中的实际 `url` 和 `token` 配置 Streamable HTTP 客户端。每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌，正常退出时清理本进程的会话文件。
 
 <h2 align="center">其他相关</h2>
 <h3 align="center">

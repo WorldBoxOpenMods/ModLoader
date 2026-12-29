@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using NeoModLoader.constants;
@@ -13,9 +15,43 @@ internal sealed class McpHost : IDisposable
     private sealed class Settings
     {
         [JsonProperty("enabled")] public bool Enabled { get; set; }
-        [JsonProperty("port")] public int Port { get; set; } = 5050;
-        [JsonProperty("gameWrites")] public bool GameWrites { get; set; }
-        [JsonProperty("debugToolboxControl")] public bool DebugToolboxControl { get; set; }
+        [JsonProperty("port")] public int Port { get; set; }
+        [JsonProperty("access")] public string Access { get; set; }
+
+        // Read the original two flags when no profile was selected.
+        [JsonProperty("gameWrites", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        private bool GameWrites { get; set; }
+
+        [JsonProperty("debugToolboxControl", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        private bool DebugToolboxControl { get; set; }
+
+        public string Profile() => Access?.ToLowerInvariant() ?? (GameWrites, DebugToolboxControl) switch
+        {
+            (true, true) => "full",
+            (true, false) => "reload",
+            (false, true) => "control",
+            _ => "readonly"
+        };
+
+        public void ApplyArguments(IEnumerable<string> arguments)
+        {
+            foreach (string argument in arguments)
+            {
+                if (argument == "--debug")
+                    Enabled = true;
+                else if (argument.StartsWith("--debug=", StringComparison.Ordinal))
+                {
+                    Access = argument.Substring("--debug=".Length);
+                    Enabled = !string.Equals(Access, "off", StringComparison.OrdinalIgnoreCase);
+                }
+                else if (argument.StartsWith("--mcp-port=", StringComparison.Ordinal))
+                {
+                    if (!ushort.TryParse(argument.Substring("--mcp-port=".Length), out var port))
+                        throw new ArgumentException("Expected --mcp-port=0 through 65535.");
+                    Port = port;
+                }
+            }
+        }
     }
 
     private readonly MCPService service;
@@ -23,16 +59,22 @@ internal sealed class McpHost : IDisposable
 
     private McpHost(Settings settings)
     {
-        var access = McpAccess.ReadOnly;
-        if (settings.GameWrites) access |= McpAccess.GameWrites;
-        if (settings.DebugToolboxControl) access |= McpAccess.DebugToolboxControl;
+        string profile = settings.Profile();
+        var access = profile switch
+        {
+            "readonly" => McpAccess.ReadOnly,
+            "reload" => McpAccess.GameWrites,
+            "control" => McpAccess.DebugToolboxControl,
+            "full" => McpAccess.GameWrites | McpAccess.DebugToolboxControl,
+            _ => throw new ArgumentException("Expected MCP access readonly, reload, control or full.")
+        };
 
         using var process = Process.GetCurrentProcess();
         sessionFile = Path.Combine(Paths.PersistentDataPath, $"nml-mcp-{process.Id}.json");
-        service = new MCPService(access, settings.Port);
+        service = StartService(access, settings.Port);
         try
         {
-            WriteSession(process.Id, access);
+            WriteSession(process.Id, profile, access);
         }
         catch
         {
@@ -43,26 +85,70 @@ internal sealed class McpHost : IDisposable
         LogService.LogInfo($"MCP listening at {service.Url} ({access}). Session file: {sessionFile}");
     }
 
+    private static MCPService StartService(McpAccess access, int preferredPort)
+    {
+        // HttpListener cannot bind port zero. Retry if a concurrent start claims the
+        // OS-selected port between releasing the probe and opening the HTTP listener.
+        const int maxAttempts = 8;
+        for (int attempt = 1; ; attempt++)
+        {
+            int port = preferredPort == 0 ? FindAvailablePort() : preferredPort;
+            try
+            {
+                return new MCPService(access, port);
+            }
+            catch (Exception error) when (attempt < maxAttempts && AddressInUse(error))
+            {
+                if (preferredPort != 0)
+                    LogService.LogWarning($"MCP port {preferredPort} is busy. Selecting a free port.");
+                preferredPort = 0;
+            }
+        }
+    }
+
+    private static bool AddressInUse(Exception error) => error switch
+    {
+        SocketException socket => socket.SocketErrorCode == SocketError.AddressAlreadyInUse,
+        // Windows HTTP.sys reports sharing violations or an already-registered prefix.
+        HttpListenerException http => http.ErrorCode is 32 or 183 or (int)SocketError.AddressAlreadyInUse,
+        _ => false
+    };
+
+    private static int FindAvailablePort()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.LocalEndPoint).Port;
+    }
+
+    private static Settings LoadSettings(string path)
+    {
+        if (!File.Exists(path))
+        {
+            // Two copies can share a profile and start for the first time together.
+            string temporary = path + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                var defaults = new Settings { Access = "readonly" };
+                File.WriteAllText(temporary, JsonConvert.SerializeObject(defaults, Formatting.Indented));
+                File.Move(temporary, path);
+            }
+            catch (IOException) when (File.Exists(path)) { }
+            finally { File.Delete(temporary); }
+        }
+
+        return JsonConvert.DeserializeObject<Settings>(File.ReadAllText(path))
+            ?? throw new JsonException("Empty MCP configuration.");
+    }
+
     public static McpHost StartIfEnabled()
     {
         var path = Path.Combine(Paths.ModsConfigPath, "NeoModLoader.MCP.json");
         try
         {
-            Settings settings;
-            if (File.Exists(path))
-            {
-                settings = JsonConvert.DeserializeObject<Settings>(File.ReadAllText(path))
-                    ?? throw new JsonException("Empty MCP configuration.");
-            }
-            else
-            {
-                settings = new Settings();
-                File.WriteAllText(path, JsonConvert.SerializeObject(settings, Formatting.Indented));
-            }
-
-            bool debug = Environment.GetCommandLineArgs().Skip(1).Contains("--debug");
-            if (!settings.Enabled && !debug) return null;
-            return new McpHost(settings);
+            var settings = LoadSettings(path);
+            settings.ApplyArguments(Environment.GetCommandLineArgs().Skip(1));
+            return settings.Enabled ? new McpHost(settings) : null;
         }
         catch (Exception error)
         {
@@ -75,9 +161,17 @@ internal sealed class McpHost : IDisposable
     [DllImport("libc", EntryPoint = "fchmod", SetLastError = true)]
     private static extern int RestrictFile(IntPtr descriptor, uint mode);
 
-    private void WriteSession(int pid, McpAccess access)
+    private void WriteSession(int pid, string profile, McpAccess access)
     {
-        var data = new { pid, url = service.Url, token = service.SessionToken, access = access.ToString() };
+        var data = new
+        {
+            pid,
+            gamePath = Paths.GamePath,
+            profile,
+            url = service.Url,
+            token = service.SessionToken,
+            access = access.ToString()
+        };
         var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(data, Formatting.Indented));
         string temporaryPath = sessionFile + "." + Guid.NewGuid().ToString("N");
         try

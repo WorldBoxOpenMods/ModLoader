@@ -55,23 +55,36 @@ note: standard mobile versions are IL2CPP and cant be modded normally. so you ne
 
 ### Built-in MCP debugging
 
-MCP is off by default. Launch WorldBox with `--debug` for one session. After the first NML startup, edit `mods_config/NeoModLoader.MCP.json` in the game's save directory and restart to apply changes.
+MCP is off by default. Run separate WorldBox copies with their own permissions. They can share the same settings file. Command-line overrides apply only to the current process.
+
+```sh
+./game-a/worldbox --debug=readonly
+./game-b/worldbox --debug=full
+```
+
+Use `--debug` to start with the configured permissions or `--debug=off` to disable the service for one launch. On first startup NML creates `mods_config/NeoModLoader.MCP.json` in the game's save directory with these defaults.
 
 ```json
 {
   "enabled": false,
-  "port": 5050,
-  "gameWrites": false,
-  "debugToolboxControl": false
+  "port": 0,
+  "access": "readonly"
 }
 ```
 
-- Set `enabled` to `true` to start MCP every time. Both startup modes use the configured permissions.
-- Read-only sessions provide events, runtime stats, object inspection, public field reads, trace reads, `list_mods` and `get_patches`. Use `list_mods` to obtain object handles for loaded mods.
-- `gameWrites` adds `reload_mod_by_uid`. A failed reload retains the last successful method patches.
-- `debugToolboxControl` enables C# scripts, field writes, method calls, handle release and trace management. Enable it only for trusted clients. Scripts run with the game's process permissions and can change game state directly.
+- Set `enabled` to `true` for automatic startup. Port `0` lets the OS select a free port. Use `--mcp-port=5050` to request a preferred port for one process. If the preferred port is busy, NML selects a free one.
+- Choose an `access` profile below. When omitted, NML reads the legacy `gameWrites` and `debugToolboxControl` flags.
 
-NML includes all 11 DebugToolbox tools. The game log shows the path to `nml-mcp-<pid>.json` in the save directory. Configure a Streamable HTTP client with the file's `url` and send `Authorization: Bearer <token>` on each request using its `token`. The server listens on loopback and generates a new token at startup.
+| Profile | Tools |
+| --- | --- |
+| `readonly` | Events, runtime stats, object inspection, public field reads, trace reads, `list_mods` and `get_patches` |
+| `reload` | Read-only tools plus `reload_mod_by_uid`. Failed reloads retain the last successful method patches. |
+| `control` | Read-only tools plus C# scripts, field writes, method calls, handle release and trace management |
+| `full` | All 14 tools, including the 11 built-in DebugToolbox tools |
+
+Scripts run with the game's process permissions. Enable `control` and `full` only for trusted clients. Use `list_mods` to obtain handles for loaded mods.
+
+Each process creates a separate `nml-mcp-<pid>.json` in the save directory. Identify the target by `gamePath`, `pid` and `profile`. Configure a Streamable HTTP client with the actual `url` and `token` from that same file. Send `Authorization: Bearer <token>` on each request. The service listens on loopback, generates a fresh token at startup and removes its own session file on normal shutdown.
 
 <h2 align="center">Others</h2>
 <h3 align="center">
