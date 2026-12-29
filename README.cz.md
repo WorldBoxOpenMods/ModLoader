@@ -33,6 +33,26 @@
 
 推荐在创意工坊订阅该加载器以便自动更新(自动更新只有当该加载器已安装才会生效)
 
+### 内置 MCP 调试服务
+
+服务默认关闭。启动 WorldBox 时添加 `--debug` 可仅为本次运行开启。首次加载 NML 后，在游戏存档目录的 `mods_config/NeoModLoader.MCP.json` 中调整以下配置，重启游戏生效。
+
+```json
+{
+  "enabled": false,
+  "port": 5050,
+  "gameWrites": false,
+  "debugToolboxControl": false
+}
+```
+
+- `enabled` 设为 `true` 后每次启动都会开启服务。两种启动方式都使用配置中的权限。
+- 只读会话提供事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods` 和 `get_patches`。从 `list_mods` 获取已加载模组的对象句柄。
+- `gameWrites` 开启 `reload_mod_by_uid`。重载失败时保留上次成功的方法补丁。
+- `debugToolboxControl` 开启 C# 脚本、字段写入、方法调用、句柄释放和追踪启停。脚本拥有游戏进程的权限，可直接更改游戏状态，仅对可信客户端开启。
+
+NML 内置了全部 11 个 DebugToolbox 工具。游戏日志会显示会话文件位置。使用存档目录中 `nml-mcp-<进程号>.json` 的 `url` 和 `token` 配置 Streamable HTTP 客户端，每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌。
+
 <h2 align="center">其他相关</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-zh.yaml&title=%5BBug%5D%3A+">

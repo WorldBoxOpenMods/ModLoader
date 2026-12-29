@@ -12,6 +12,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using NeoModLoader.api;
 using NeoModLoader.constants;
+using NeoModLoader.Mcp;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using static NeoModLoader.utils.HttpUtils;
@@ -33,11 +34,12 @@ public enum McpAccess
 /// <remarks>
 /// Configure the client with <see cref="Url"/> and the <c>Authorization: Bearer</c> header containing
 /// <see cref="SessionToken"/>. Call <see cref="Update"/> on the Unity main thread and dispose the service
-/// when the owning mod stops. DebugToolbox tools require a running DebugToolbox mod.
+/// when the owner stops. The debugger is built into NML.
 /// </remarks>
 public class MCPService : IDisposable
 {
     private const int MaxDispatchesPerFrame = 8;
+    private readonly DebugRuntime runtime = new();
     private readonly HttpListener listener = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly LinkedList<Action> requests = new();
@@ -67,9 +69,15 @@ public class MCPService : IDisposable
     /// </remarks>
     public MCPService(ModDeclare Active, McpAccess access, IEnumerable<Type> CustomTools = null,
         ILoggerFactory Logger = null, int port = 5050, string path = "nml")
+        : this(access, port, path, Active ?? throw new ArgumentNullException(nameof(Active)), CustomTools, Logger)
     {
-        Declare = Active ?? throw new ArgumentNullException(nameof(Active));
-        this.Logger = Logger;
+    }
+
+    internal MCPService(McpAccess access, int port, string path = "nml", ModDeclare active = null,
+        IEnumerable<Type> customTools = null, ILoggerFactory logger = null)
+    {
+        Declare = active;
+        Logger = logger;
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         string route = path?.Trim('/') ?? "";
         if (route.Split('/').Any(segment => segment is "." or ".." ||
@@ -78,14 +86,11 @@ public class MCPService : IDisposable
 
         bool gameWrites = access.HasFlag(McpAccess.GameWrites);
         bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
-        var builtIns = ToolMethods(typeof(MCPService), BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
-        foreach (var method in builtIns)
-        {
-            if (gameWrites || IsReadOnly(method.Name))
-                tools.Add(McpServerTool.Create(method, method.IsStatic ? null : this));
-        }
+        tools.Add(McpServerTool.Create((Func<string, string, string>)GetPatches));
+        if (gameWrites)
+            tools.Add(McpServerTool.Create((Func<string, string>)ReloadModByUid));
 
-        customMethods = (CustomTools ?? Array.Empty<Type>())
+        customMethods = (customTools ?? Array.Empty<Type>())
             .SelectMany(type => ToolMethods(type, BindingFlags.Public | BindingFlags.Static)).Distinct().ToArray();
         foreach (var method in customMethods)
         {
@@ -93,7 +98,10 @@ public class MCPService : IDisposable
                 tools.Add(McpServerTool.Create(method));
         }
 
-        var debugger = new McpDebugToolbox(debugControl);
+        if (gameWrites && active != null && customMethods.Length > 0)
+            tools.Add(McpServerTool.Create(typeof(MCPService).GetMethod(nameof(CallModMethod)), this));
+
+        var debugger = new McpDebugToolbox(runtime, debugControl);
         foreach (var method in ToolMethods(typeof(McpDebugToolbox), BindingFlags.Public | BindingFlags.Instance))
         {
             if (debugControl || McpDebugToolbox.IsReadOnly(method.Name))
@@ -108,10 +116,12 @@ public class MCPService : IDisposable
         {
             listener.Prefixes.Add(Url);
             listener.Start();
+            runtime.Start();
         }
         catch
         {
             listener.Close();
+            runtime.Dispose();
             lifetime.Dispose();
             throw;
         }
@@ -119,12 +129,6 @@ public class MCPService : IDisposable
         var stopping = lifetime.Token;
         listening = Task.Run(() => ListenLoopAsync(listener, IsAuthorized, ReadMessage, stopping));
     }
-
-    private static bool IsReadOnly(string name) => name is nameof(GETMCPStatus) or nameof(GetDeclare)
-        or nameof(ListMods) or nameof(GetModInfo) or nameof(ListLoadedMods) or nameof(GetNmlPaths)
-        or nameof(GetUnityInfo) or nameof(ListRootGameObjects) or nameof(GetGameObjectChildren)
-        or nameof(GetGameObject) or nameof(ReadLogFile) or nameof(GetSimState) or nameof(ListObjects)
-        or nameof(GetObject) or nameof(GetPatches) or nameof(GetFPS);
 
     private bool IsAuthorized(string header)
     {
@@ -214,6 +218,8 @@ public class MCPService : IDisposable
     /// <summary>Processes queued tool calls on Unity's main thread.</summary>
     public void Update()
     {
+        if (Volatile.Read(ref disposed) != 0) return;
+        runtime.Update();
         for (int i = 0; i < MaxDispatchesPerFrame; i++)
         {
             Action request;
@@ -234,6 +240,7 @@ public class MCPService : IDisposable
         lifetime.Cancel();
         listener.Close();
         _ = FinishListeningAsync();
+        runtime.Dispose();
     }
 
     private async Task FinishListeningAsync()
@@ -453,14 +460,14 @@ public class MCPService : IDisposable
             : "Power returned false";
     }
     // for: testing a change in another reloadable mod. can go wrong: only [Hotfixable] methods change, a compile error leaves the old code running
-    [Description("Recompiles and reloads any loaded IReloadable mod by its uid (see ListLoadedMods). ReloadMod only does the mod that hosts this server.")]
+    [Description("Recompile and hot-reload a loaded mod by uid from list_mods. On failure the last successful patch stays active.")]
     public static string ReloadModByUid(string uid)
     {
         foreach (IMod mod in WorldBoxMod.LoadedMods)
         {
             if (mod.GetDeclaration().UID != uid) continue;
             if (mod is not IReloadable) return uid + " is not IReloadable";
-            return ModReloadService.ReloadMod(mod.GetDeclaration()) ? "reloaded " + uid : "failed to reload " + uid + ", see ReadLogFile";
+            return ModReloadService.ReloadMod(mod.GetDeclaration()) ? "reloaded " + uid : "failed to reload " + uid + ", see debug_toolbox_events_read";
         }
         return "no loaded mod with uid " + uid;
     }

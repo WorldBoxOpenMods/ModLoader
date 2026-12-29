@@ -72,6 +72,9 @@
 
   <!-- Used for Compile and load mods -->
   <ItemGroup>
+      <Reference Include="System.Reflection.Metadata">
+        <HintPath>resources\assemblies\System.Reflection.Metadata.dll</HintPath>
+      </Reference>
       <Reference Include="Microsoft.CodeAnalysis">
         <HintPath>resources\assemblies\Microsoft.CodeAnalysis.dll</HintPath>
       </Reference>

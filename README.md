@@ -53,6 +53,26 @@ note: standard mobile versions are IL2CPP and cant be modded normally. so you ne
 3. move NeoModLoader to files/Worldbox/mods
 4. enable experimental mode and launch the game with JIT enabled
 
+### Built-in MCP debugging
+
+MCP is off by default. Launch WorldBox with `--debug` for one session. After the first NML startup, edit `mods_config/NeoModLoader.MCP.json` in the game's save directory and restart to apply changes.
+
+```json
+{
+  "enabled": false,
+  "port": 5050,
+  "gameWrites": false,
+  "debugToolboxControl": false
+}
+```
+
+- Set `enabled` to `true` to start MCP every time. Both startup modes use the configured permissions.
+- Read-only sessions provide events, runtime stats, object inspection, public field reads, trace reads, `list_mods` and `get_patches`. Use `list_mods` to obtain object handles for loaded mods.
+- `gameWrites` adds `reload_mod_by_uid`. A failed reload retains the last successful method patches.
+- `debugToolboxControl` enables C# scripts, field writes, method calls, handle release and trace management. Enable it only for trusted clients. Scripts run with the game's process permissions and can change game state directly.
+
+NML includes all 11 DebugToolbox tools. The game log shows the path to `nml-mcp-<pid>.json` in the save directory. Configure a Streamable HTTP client with the file's `url` and send `Authorization: Bearer <token>` on each request using its `token`. The server listens on loopback and generates a new token at startup.
+
 <h2 align="center">Others</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-en.yaml&title=%5BBug%5D%3A+">

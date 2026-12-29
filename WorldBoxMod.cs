@@ -51,6 +51,7 @@ public class WorldBoxMod : MonoBehaviour
     internal static Transform Transform;
     internal static Transform InactiveTransform;
     internal static Assembly NeoModLoaderAssembly = Assembly.GetExecutingAssembly();
+    private McpHost mcp;
     private bool initialized = false;
     private bool initialized_successfully = false;
 
@@ -86,6 +87,7 @@ public class WorldBoxMod : MonoBehaviour
 
     private void Update()
     {
+        mcp?.Update();
         if (!Config.game_loaded) return;
         if (initialized_successfully)
         {
@@ -206,9 +208,19 @@ public class WorldBoxMod : MonoBehaviour
 
                 LM.ApplyLocale();
                 initialized_successfully = true;
+                mcp = McpHost.StartIfEnabled();
             }, "NeoModLoader Post Initialize");
             SmoothLoader.add(ExternalModInstallService.CheckExternalModInstall, "Check External Mods to Install");
         }, "Compile Mods And Load resources");
+    }
+
+    private void OnApplicationQuit() => StopMcp();
+    private void OnDestroy() => StopMcp();
+
+    private void StopMcp()
+    {
+        mcp?.Dispose();
+        mcp = null;
     }
 
     private void LoadLocales()
