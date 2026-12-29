@@ -62,6 +62,8 @@ MCP 默认关闭。直接给每个 WorldBox 副本传启动参数即可并行调
 | `control` | 只读工具和 C# 脚本、字段写入、方法调用、句柄释放、追踪启停 |
 | `full` | 以上全部 16 个工具，包括脚本执行和热重载 |
 
+调用 `get_game_info` 时，可用 `{"fields":["fps","screen.width","world.units"]}` 只读取帧率、屏幕宽度和单位数。字段名区分大小写，返回值保留嵌套结构。`world` 或 `screen` 可选取整组。省略 `fields` 返回完整信息，空数组返回 `{}`。
+
 脚本拥有游戏进程的权限，仅对可信客户端启用 `control` 和 `full`。从 `list_mods` 获取已加载模组的对象句柄。
 
 每个进程在存档目录生成独立的 `nml-mcp-<进程号>.json`。用 `gamePath`、`pid` 和 `profile` 识别目标实例，使用同一文件中的实际 `url` 和 `token` 配置 Streamable HTTP 客户端。每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌，正常退出时清理本进程的会话文件。

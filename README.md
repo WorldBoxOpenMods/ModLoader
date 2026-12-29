@@ -82,6 +82,8 @@ Use `--debug` to start with the configured permissions or `--debug=off` to disab
 | `control` | Read-only tools plus C# scripts, field writes, method calls, handle release and trace management |
 | `full` | All 16 tools, including script execution and hot reload |
 
+Call `get_game_info` with `{"fields":["fps","screen.width","world.units"]}` to read only FPS, screen width and unit count. Names are case-sensitive and results retain their nested structure. Select `world` or `screen` for the whole group. Omit `fields` for the full snapshot or pass an empty array for `{}`.
+
 Scripts run with the game's process permissions. Enable `control` and `full` only for trusted clients. Use `list_mods` to obtain handles for loaded mods.
 
 Each process creates a separate `nml-mcp-<pid>.json` in the save directory. Identify the target by `gamePath`, `pid` and `profile`. Configure a Streamable HTTP client with the actual `url` and `token` from that same file. Send `Authorization: Bearer <token>` on each request. The service listens on loopback, generates a fresh token at startup and removes its own session file on normal shutdown.

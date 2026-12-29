@@ -88,7 +88,7 @@ public class MCPService : IDisposable
         bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
         tools.Add(McpServerTool.Create((Func<string, string, string>)GetPatches));
         tools.Add(McpServerTool.Create((Func<int, string, int, string>)ReadLogFile));
-        tools.Add(McpServerTool.Create((Func<string>)GetGameInfo));
+        tools.Add(McpServerTool.Create((Func<string[], string>)GetGameInfo));
         if (gameWrites)
             tools.Add(McpServerTool.Create((Func<string, string>)ReloadModByUid));
 
@@ -378,43 +378,87 @@ public class MCPService : IDisposable
     }
     // ------------------------------------------------------------------ Unity
 
-    [Description("Gets WorldBox and Unity versions, process and game paths, FPS, display, memory, loading state and current world simulation statistics. World is null while loading.")]
-    public static string GetGameInfo()
+    // Only the selected getters run on the Unity thread.
+    private static readonly Dictionary<string, Func<object>> GameInfoFields = new()
     {
-        using var process = System.Diagnostics.Process.GetCurrentProcess();
-        return JsonSerializer.Serialize(new
+        ["pid"] = () =>
         {
-            pid = process.Id,
-            gamePath = Paths.GamePath,
-            persistentDataPath = Paths.PersistentDataPath,
-            version = Application.version,
-            build = Config.versionCodeText,
-            unityVersion = Application.unityVersion,
-            platform = Application.platform.ToString(),
-            loadedMods = WorldBoxMod.LoadedMods.Count,
-            frame = Time.frameCount,
-            fps = FPS.fps,
-            smoothedFps = 1f / Mathf.Max(Time.smoothDeltaTime, 0.0001f),
-            timeScale = Time.timeScale,
-            uptimeSeconds = Time.realtimeSinceStartup,
-            screen = new { width = Screen.width, height = Screen.height },
-            managedMemoryBytes = GC.GetTotalMemory(false),
-            gameLoaded = Config.game_loaded,
-            worldLoading = Config.worldLoading,
-            world = NoWorld ? null : new
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            return process.Id;
+        },
+        ["gamePath"] = () => Paths.GamePath,
+        ["persistentDataPath"] = () => Paths.PersistentDataPath,
+        ["version"] = () => Application.version,
+        ["build"] = () => Config.versionCodeText,
+        ["unityVersion"] = () => Application.unityVersion,
+        ["platform"] = () => Application.platform.ToString(),
+        ["loadedMods"] = () => WorldBoxMod.LoadedMods.Count,
+        ["frame"] = () => Time.frameCount,
+        ["fps"] = () => FPS.fps,
+        ["smoothedFps"] = () => 1f / Mathf.Max(Time.smoothDeltaTime, 0.0001f),
+        ["timeScale"] = () => Time.timeScale,
+        ["uptimeSeconds"] = () => Time.realtimeSinceStartup,
+        ["screen.width"] = () => Screen.width,
+        ["screen.height"] = () => Screen.height,
+        ["managedMemoryBytes"] = () => GC.GetTotalMemory(false),
+        ["gameLoaded"] = () => Config.game_loaded,
+        ["worldLoading"] = () => Config.worldLoading,
+        ["world.width"] = () => MapBox.width,
+        ["world.height"] = () => MapBox.height,
+        ["world.units"] = () => World.world.units.Count,
+        ["world.buildings"] = () => World.world.buildings.Count,
+        ["world.cities"] = () => World.world.cities.Count,
+        ["world.kingdoms"] = () => World.world.kingdoms.Count,
+        ["world.year"] = () => Date.getCurrentYear(),
+        ["world.speed"] = () => Config.time_scale_asset?.id,
+        ["world.paused"] = () => Config.paused,
+        ["world.speedIds"] = () => AssetManager.time_scales.list.Select(asset => asset.id).ToArray()
+    };
+
+    /// <summary>Returns the full game snapshot.</summary>
+    public static string GetGameInfo() => GetGameInfo(null);
+
+    [Description("Gets WorldBox and Unity versions, process and game paths, FPS, display, memory, loading state and simulation statistics. The world is null while loading.")]
+    public static string GetGameInfo(
+        [Description("Optional case-sensitive field paths, e.g. [\"fps\", \"screen.width\", \"world.units\", \"world.year\"]. Use screen or world for a whole group. Omit for all fields. An empty array returns {}.")]
+        string[] fields = null)
+    {
+        HashSet<string> selected = null;
+        if (fields != null)
+        {
+            selected = new HashSet<string>(fields, StringComparer.Ordinal);
+            foreach (string field in selected)
             {
-                width = MapBox.width,
-                height = MapBox.height,
-                units = World.world.units.Count,
-                buildings = World.world.buildings.Count,
-                cities = World.world.cities.Count,
-                kingdoms = World.world.kingdoms.Count,
-                year = Date.getCurrentYear(),
-                speed = Config.time_scale_asset?.id,
-                paused = Config.paused,
-                speedIds = AssetManager.time_scales.list.Select(asset => asset.id).ToArray()
+                if (string.IsNullOrWhiteSpace(field))
+                    throw new McpException("Field names must be non-empty strings.");
+                if (field is not ("screen" or "world") && !GameInfoFields.ContainsKey(field))
+                    throw new McpException($"Unknown game field '{field}'. Available fields: screen, world, {string.Join(", ", GameInfoFields.Keys)}.");
             }
-        });
+        }
+
+        var result = new Dictionary<string, object>();
+        foreach (var entry in GameInfoFields)
+        {
+            string path = entry.Key;
+            int dot = path.IndexOf('.');
+            if (dot < 0)
+            {
+                if (selected == null || selected.Contains(path)) result[path] = entry.Value();
+                continue;
+            }
+
+            string group = path.Substring(0, dot);
+            if (selected != null && !selected.Contains(group) && !selected.Contains(path)) continue;
+            if (!result.TryGetValue(group, out var nested))
+            {
+                nested = group == "world" && NoWorld ? null : new Dictionary<string, object>();
+                result[group] = nested;
+            }
+            if (nested is Dictionary<string, object> values)
+                values[path.Substring(dot + 1)] = entry.Value();
+        }
+
+        return JsonSerializer.Serialize(result);
     }
 
     [Description("Gets Unity and application info: product, versions, platform, frame rate, time scale, screen size and memory use.")]
