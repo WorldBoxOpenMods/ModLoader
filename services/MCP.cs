@@ -87,6 +87,8 @@ public class MCPService : IDisposable
         bool gameWrites = access.HasFlag(McpAccess.GameWrites);
         bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
         tools.Add(McpServerTool.Create((Func<string, string, string>)GetPatches));
+        tools.Add(McpServerTool.Create((Func<int, string, int, string>)ReadLogFile));
+        tools.Add(McpServerTool.Create((Func<string>)GetGameInfo));
         if (gameWrites)
             tools.Add(McpServerTool.Create((Func<string, string>)ReloadModByUid));
 
@@ -375,6 +377,45 @@ public class MCPService : IDisposable
         return "logged";
     }
     // ------------------------------------------------------------------ Unity
+
+    [Description("Gets WorldBox and Unity versions, process and game paths, FPS, display, memory, loading state and current world simulation statistics. World is null while loading.")]
+    public static string GetGameInfo()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return JsonSerializer.Serialize(new
+        {
+            pid = process.Id,
+            gamePath = Paths.GamePath,
+            persistentDataPath = Paths.PersistentDataPath,
+            version = Application.version,
+            build = Config.versionCodeText,
+            unityVersion = Application.unityVersion,
+            platform = Application.platform.ToString(),
+            loadedMods = WorldBoxMod.LoadedMods.Count,
+            frame = Time.frameCount,
+            fps = FPS.fps,
+            smoothedFps = 1f / Mathf.Max(Time.smoothDeltaTime, 0.0001f),
+            timeScale = Time.timeScale,
+            uptimeSeconds = Time.realtimeSinceStartup,
+            screen = new { width = Screen.width, height = Screen.height },
+            managedMemoryBytes = GC.GetTotalMemory(false),
+            gameLoaded = Config.game_loaded,
+            worldLoading = Config.worldLoading,
+            world = NoWorld ? null : new
+            {
+                width = MapBox.width,
+                height = MapBox.height,
+                units = World.world.units.Count,
+                buildings = World.world.buildings.Count,
+                cities = World.world.cities.Count,
+                kingdoms = World.world.kingdoms.Count,
+                year = Date.getCurrentYear(),
+                speed = Config.time_scale_asset?.id,
+                paused = Config.paused,
+                speedIds = AssetManager.time_scales.list.Select(asset => asset.id).ToArray()
+            }
+        });
+    }
 
     [Description("Gets Unity and application info: product, versions, platform, frame rate, time scale, screen size and memory use.")]
     public static string GetUnityInfo() =>

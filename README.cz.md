@@ -57,10 +57,10 @@ MCP 默认关闭。直接给每个 WorldBox 副本传启动参数即可并行调
 
 | 权限 | 可用工具 |
 | --- | --- |
-| `readonly` | 事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods` 和 `get_patches` |
+| `readonly` | 事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods`、`get_patches`、`read_log_file` 和 `get_game_info` |
 | `reload` | 只读工具和 `reload_mod_by_uid`，失败时保留上次成功的方法补丁 |
 | `control` | 只读工具和 C# 脚本、字段写入、方法调用、句柄释放、追踪启停 |
-| `full` | 以上全部 14 个工具，包括脚本执行和热重载 |
+| `full` | 以上全部 16 个工具，包括脚本执行和热重载 |
 
 脚本拥有游戏进程的权限，仅对可信客户端启用 `control` 和 `full`。从 `list_mods` 获取已加载模组的对象句柄。
 
