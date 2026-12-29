@@ -129,77 +129,120 @@ public static class HttpUtils
 
         return result;
     }
-    public static async Task ListenLoopAsync(
-        CancellationToken token,
-        HttpListener listener,
-        Func<string, HttpListenerResponse, Task> reader)
+    private const int MaxPendingRequests = 8;
+    private const int MaxRequestBytes = 256 * 1024;
+
+    internal static async Task ListenLoopAsync(HttpListener listener, Func<string, bool> authorize,
+        Func<string, HttpListenerResponse, CancellationToken, Task> reader, CancellationToken stopping)
     {
-        while (!token.IsCancellationRequested && listener is { IsListening: true })
+        var pending = new List<Task>(MaxPendingRequests);
+        try
         {
-            try
+            while (!stopping.IsCancellationRequested)
             {
                 var context = await listener.GetContextAsync().ConfigureAwait(false);
-                await Task.Run(() => HandleRequestAsync(context, reader), token);
-            }
-            catch (HttpListenerException) when (token.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (ObjectDisposedException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                LogService.LogErrorConcurrent($"HTTP Listen error: {ex.Message}");
+                pending.RemoveAll(task => task.IsCompleted);
+                if (pending.Count == MaxPendingRequests)
+                {
+                    try
+                    {
+                        context.Response.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+                        context.Response.Close();
+                    }
+                    catch (HttpListenerException) { }
+                    catch (ObjectDisposedException) { }
+                    continue;
+                }
+
+                pending.Add(HandleRequestAsync(context, authorize, reader, stopping));
             }
         }
+        catch (HttpListenerException) when (stopping.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (stopping.IsCancellationRequested) { }
+        finally
+        {
+            await Task.WhenAll(pending).ConfigureAwait(false);
+        }
     }
-    private static async Task WriteJsonRpcErrorAsync(
-        HttpListenerResponse response, HttpStatusCode status, int code, string message)
-    {
-        // `message` must be a constant string with nothing that needs JSON escaping.
-        string json = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":" + code +
-                      ",\"message\":\"" + message + "\"}}";
-        byte[] bytes = Encoding.UTF8.GetBytes(json);
 
+    private static async Task WriteJsonRpcErrorAsync(
+        HttpListenerResponse response, HttpStatusCode status, int code, string message, CancellationToken token)
+    {
+        string json = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = (object)null, error = new { code, message } });
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
         response.StatusCode = (int)status;
         response.ContentType = "application/json";
         response.ContentLength64 = bytes.Length;
-        await response.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+        await response.OutputStream.WriteAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false);
     }
-    public static async Task HandleRequestAsync(
-        HttpListenerContext context,
-        Func<string, HttpListenerResponse, Task> reader)
+
+    private static async Task HandleRequestAsync(HttpListenerContext context, Func<string, bool> authorize,
+        Func<string, HttpListenerResponse, CancellationToken, Task> reader, CancellationToken stopping)
     {
         var request = context.Request;
         var response = context.Response;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var abort = deadline.Token.Register(() =>
+        {
+            try { response.Abort(); }
+            catch (ObjectDisposedException) { }
+            catch (HttpListenerException) { }
+        });
         try
         {
-            if (request.HttpMethod != "POST" || request.Headers["Origin"] != null || request.Url.Host is not (LocalHost or "localhost"))
+            if (request.Headers["Origin"] != null || request.Url?.Host is not (LocalHost or "localhost")
+                || request.RemoteEndPoint == null || !IPAddress.IsLoopback(request.RemoteEndPoint.Address))
+            {
+                response.StatusCode = (int)HttpStatusCode.Forbidden;
+                return;
+            }
+            if (!authorize(request.Headers["Authorization"]))
+            {
+                response.StatusCode = (int)HttpStatusCode.Unauthorized;
+                response.Headers["WWW-Authenticate"] = "Bearer";
+                return;
+            }
+            if (request.HttpMethod != "POST")
             {
                 response.StatusCode = (int)HttpStatusCode.MethodNotAllowed;
+                response.Headers["Allow"] = "POST";
+                return;
+            }
+            if (request.ContentLength64 > MaxRequestBytes)
+            {
+                response.StatusCode = (int)HttpStatusCode.RequestEntityTooLarge;
                 return;
             }
 
-            string body;
-            using (var streamReader = new StreamReader(request.InputStream, request.ContentEncoding))
+            using var body = new MemoryStream();
+            var buffer = new byte[8192];
+            int size;
+            while ((size = await request.InputStream.ReadAsync(buffer, 0, buffer.Length, deadline.Token)
+                       .ConfigureAwait(false)) > 0)
             {
-                body = await streamReader.ReadToEndAsync().ConfigureAwait(false);
+                if (body.Length + size > MaxRequestBytes)
+                {
+                    response.StatusCode = (int)HttpStatusCode.RequestEntityTooLarge;
+                    return;
+                }
+                body.Write(buffer, 0, size);
             }
 
-            // Await the async task before finally closes the response
-            await reader(body, response).ConfigureAwait(false);
+            await reader(Encoding.UTF8.GetString(body.GetBuffer(), 0, (int)body.Length), response, deadline.Token)
+                .ConfigureAwait(false);
         }
-        catch (JsonException ex)
+        catch (Exception) when (deadline.IsCancellationRequested) { }
+        catch (JsonException)
         {
-            LogService.LogErrorConcurrent($"HTTP Request parse error: {ex.Message}");
-            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.BadRequest, -32700, "Parse error").ConfigureAwait(false); } catch { }
+            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.BadRequest, -32700, "Parse error", deadline.Token).ConfigureAwait(false); }
+            catch { }
         }
         catch (Exception ex)
         {
             LogService.LogErrorConcurrent($"HTTP Request error: {ex.Message}");
-            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.InternalServerError, -32603, "Internal error").ConfigureAwait(false); } catch { }
+            try { await WriteJsonRpcErrorAsync(response, HttpStatusCode.InternalServerError, -32603, "Internal error", deadline.Token).ConfigureAwait(false); }
+            catch { }
         }
         finally
         {

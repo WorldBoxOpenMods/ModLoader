@@ -1,8 +1,8 @@
 using System.Collections;
-using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using HarmonyLib;
@@ -17,83 +17,151 @@ using UnityEngine.SceneManagement;
 using static NeoModLoader.utils.HttpUtils;
 
 namespace NeoModLoader.services;
-/// <summary>
-/// NeoModLoaders MCP service for AI-Assisted mods. allows your mod to host a MCP server for your agent to interact with worldbox during runtime.
-/// </summary>
+/// <summary>Capabilities that a mod explicitly enables for its authenticated MCP clients.</summary>
+[Flags]
+public enum McpAccess
+{
+    /// <summary>Game inspection and read-only DebugToolbox operations.</summary>
+    ReadOnly = 0,
+    /// <summary>Game changes and explicitly registered custom methods.</summary>
+    GameWrites = 1,
+    /// <summary>DebugToolbox script execution, object changes and trace control.</summary>
+    DebugToolboxControl = 2
+}
+
+/// <summary>Hosts an authenticated Streamable HTTP MCP endpoint on loopback.</summary>
+/// <remarks>
+/// Configure the client with <see cref="Url"/> and the <c>Authorization: Bearer</c> header containing
+/// <see cref="SessionToken"/>. Call <see cref="Update"/> on the Unity main thread and dispose the service
+/// when the owning mod stops. DebugToolbox tools require a running DebugToolbox mod.
+/// </remarks>
 public class MCPService : IDisposable
 {
-    public HttpListener Listener;
-    private CancellationTokenSource cts;
-    public McpServerOptions Options;
-    private ModDeclare Declare;
-    private ILoggerFactory Logger;
-    /// <summary>
-    /// creates a new MCPService. Hosts a server at http://127.0.0.1/<paramref name="port"/>/<paramref name="path"/>
-    /// </summary>
-    /// <param name="Active">Your mod declare.</param>
-    /// <param name="CustomTools">any classes containg MCP tool methods you add. these methods must be public, static and have a <see cref="DescriptionAttribute"/> attribute. they should not have non-primitive arguments or return type</param>
-    /// <param name="Logger">a logger for the MCP server</param>
-    /// <param name="port">the port number of the server. by default it is 5050</param>
-    /// <param name="path">the path of the server. by default it is nml</param>
-    public MCPService(ModDeclare Active, IEnumerable<Type> CustomTools = null, ILoggerFactory Logger = null, int port = 5050, string path = "nml")
+    private const int MaxDispatchesPerFrame = 8;
+    private readonly HttpListener listener = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly LinkedList<Action> requests = new();
+    private readonly McpServerPrimitiveCollection<McpServerTool> tools = new();
+    private readonly MethodInfo[] customMethods;
+    private readonly ModDeclare Declare;
+    private readonly ILoggerFactory Logger;
+    private readonly Task listening;
+    private int disposed;
+
+    /// <summary>Loopback URL to configure in the MCP client.</summary>
+    public string Url { get; }
+    /// <summary>Per-instance secret. Supply as a Bearer token in the client's Authorization header and keep it out of logs.</summary>
+    public string SessionToken { get; }
+
+    /// <summary>Starts the inspection-only service on the given loopback port and path.</summary>
+    public MCPService(ModDeclare Active, IEnumerable<Type> CustomTools = null, ILoggerFactory Logger = null,
+        int port = 5050, string path = "nml") : this(Active, McpAccess.ReadOnly, CustomTools, Logger, port, path)
     {
-        this.Logger = Logger;
-        Declare = Active;
-        var tools = new McpServerPrimitiveCollection<McpServerTool>();
-        ForTools(typeof(MCPService), m => tools.Add(McpServerTool.Create(m, m.IsStatic ? null :this)));
-        if (CustomTools != null)
-        {
-            foreach (var type in CustomTools)
-            {
-                ForTools(type, m => tools.Add(McpServerTool.Create(m)));
-            }
-        }
-        Options = new McpServerOptions
-        {
-            ServerInfo = new Implementation
-            {
-                Name = "NeoModLoader MCP Service",
-                Version = "1.0.0"
-            },
-            Capabilities = new ServerCapabilities
-            {
-                Tools = new ToolsCapability()
-            },
-            ToolCollection = tools
-        };
-        Options.Filters.Request.CallToolFilters.Add(next => (request, cancellationToken) =>
-            new ValueTask<CallToolResult>(
-                RunAsync(async () => await next(request, cancellationToken).ConfigureAwait(false))));
-        string URL = string.IsNullOrEmpty(path)
-            ? $"http://{LocalHost}:{port}/"
-            : $"http://{LocalHost}:{port}/{path}/";
-        cts = new CancellationTokenSource();
-        Listener = new HttpListener();
-        Listener.Prefixes.Add(URL);
-        Listener.Start();
-        Task.Run(() => ListenLoopAsync(cts.Token, Listener, ReadMessage), cts.Token);
     }
 
-    private async Task ReadMessage(string body, HttpListenerResponse response)
+    /// <summary>Starts the service with the requested permissions.</summary>
+    /// <remarks>
+    /// Custom tool methods must be public, static and have a <see cref="DescriptionAttribute"/>.
+    /// Use <see cref="McpServerToolAttribute.ReadOnly"/> only for tools that have no side effects.
+    /// Enable <see cref="McpAccess.GameWrites"/> or <see cref="McpAccess.DebugToolboxControl"/> only for a trusted client.
+    /// </remarks>
+    public MCPService(ModDeclare Active, McpAccess access, IEnumerable<Type> CustomTools = null,
+        ILoggerFactory Logger = null, int port = 5050, string path = "nml")
     {
-        var message = JsonSerializer.Deserialize<JsonRpcMessage>(body, McpJsonUtilities.DefaultOptions);
-        if (message == null)
+        Declare = Active ?? throw new ArgumentNullException(nameof(Active));
+        this.Logger = Logger;
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        string route = path?.Trim('/') ?? "";
+        if (route.Split('/').Any(segment => segment is "." or ".." ||
+                segment.Any(c => !char.IsLetterOrDigit(c) && c is not ('_' or '-' or '.'))))
+            throw new ArgumentException("Invalid MCP route.", nameof(path));
+
+        bool gameWrites = access.HasFlag(McpAccess.GameWrites);
+        bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
+        var builtIns = ToolMethods(typeof(MCPService), BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
+        foreach (var method in builtIns)
         {
-            throw new JsonException("Empty or null JSON-RPC message.");
+            if (gameWrites || IsReadOnly(method.Name))
+                tools.Add(McpServerTool.Create(method, method.IsStatic ? null : this));
         }
 
-        var transport = new StreamableHttpServerTransport { Stateless = true };
-        var server = McpServer.Create(transport, Options, Logger);
-        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        customMethods = (CustomTools ?? Array.Empty<Type>())
+            .SelectMany(type => ToolMethods(type, BindingFlags.Public | BindingFlags.Static)).Distinct().ToArray();
+        foreach (var method in customMethods)
+        {
+            if (gameWrites || method.GetCustomAttribute<McpServerToolAttribute>()?.ReadOnly == true)
+                tools.Add(McpServerTool.Create(method));
+        }
 
+        var debugger = new McpDebugToolbox(debugControl);
+        foreach (var method in ToolMethods(typeof(McpDebugToolbox), BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (debugControl || McpDebugToolbox.IsReadOnly(method.Name))
+                tools.Add(McpServerTool.Create(method, debugger));
+        }
+
+        var token = new byte[32];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(token);
+        SessionToken = Convert.ToBase64String(token);
+        Url = $"http://{LocalHost}:{port}/" + (route.Length == 0 ? "" : route + "/");
         try
-        { 
-            _= server.RunAsync(reqCts.Token);
+        {
+            listener.Prefixes.Add(Url);
+            listener.Start();
+        }
+        catch
+        {
+            listener.Close();
+            lifetime.Dispose();
+            throw;
+        }
 
-            response.StatusCode = message is JsonRpcRequest
-                ? (int)HttpStatusCode.OK
-                : (int)HttpStatusCode.Accepted;
+        var stopping = lifetime.Token;
+        listening = Task.Run(() => ListenLoopAsync(listener, IsAuthorized, ReadMessage, stopping));
+    }
 
+    private static bool IsReadOnly(string name) => name is nameof(GETMCPStatus) or nameof(GetDeclare)
+        or nameof(ListMods) or nameof(GetModInfo) or nameof(ListLoadedMods) or nameof(GetNmlPaths)
+        or nameof(GetUnityInfo) or nameof(ListRootGameObjects) or nameof(GetGameObjectChildren)
+        or nameof(GetGameObject) or nameof(ReadLogFile) or nameof(GetSimState) or nameof(ListObjects)
+        or nameof(GetObject) or nameof(GetPatches) or nameof(GetFPS);
+
+    private bool IsAuthorized(string header)
+    {
+        const string prefix = "Bearer ";
+        if (header == null || header.Length != prefix.Length + SessionToken.Length ||
+            !header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+
+        int difference = 0;
+        for (int i = 0; i < SessionToken.Length; i++)
+            difference |= header[prefix.Length + i] ^ SessionToken[i];
+        return difference == 0;
+    }
+
+    private async Task ReadMessage(string body, HttpListenerResponse response, CancellationToken deadline)
+    {
+        var message = JsonSerializer.Deserialize<JsonRpcMessage>(body, McpJsonUtilities.DefaultOptions)
+            ?? throw new JsonException("Empty or null JSON-RPC message.");
+
+        var options = new McpServerOptions
+        {
+            ServerInfo = new Implementation { Name = "NeoModLoader MCP Service", Version = "1.0.0" },
+            Capabilities = new ServerCapabilities { Tools = new ToolsCapability() },
+            ToolCollection = tools
+        };
+        options.Filters.Request.CallToolFilters.Add(next => async (request, cancellationToken) =>
+        {
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(deadline, cancellationToken);
+            return await RunOnMainThreadAsync(() => next(request, call.Token), call.Token).ConfigureAwait(false);
+        });
+
+        await using var transport = new StreamableHttpServerTransport { Stateless = true };
+        await using var server = McpServer.Create(transport, options, Logger);
+        using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(deadline);
+        var run = server.RunAsync(requestLifetime.Token);
+        try
+        {
+            response.StatusCode = (int)(message is JsonRpcRequest ? HttpStatusCode.OK : HttpStatusCode.Accepted);
             if (message is JsonRpcRequest)
             {
                 response.ContentType = "text/event-stream";
@@ -101,74 +169,89 @@ public class MCPService : IDisposable
                 response.Headers["Cache-Control"] = "no-cache";
             }
 
-            await transport.HandlePostRequestAsync(message, response.OutputStream, reqCts.Token)
+            await transport.HandlePostRequestAsync(message, response.OutputStream, requestLifetime.Token)
                 .ConfigureAwait(false);
         }
         finally
         {
-            reqCts.Cancel();
-            await transport.DisposeAsync().ConfigureAwait(false);
-            await server.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-    Task<T> RunAsync<T>(Func<Task<T>> asyncFunc)
-    {
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Requests.Enqueue(async void () =>
-        {
-            try
-            {
-                T result = await asyncFunc().ConfigureAwait(false);
-                tcs.SetResult(result);
-            }
-            catch (Exception ex)
-            {
-                tcs.SetException(ex);
-            }
-        });
-        return tcs.Task;
-    }
-    /// <summary>
-    /// Processes all MCP Requests.
-    /// </summary>
-    public void Update()
-    {
-        while (Requests.TryDequeue(out var request))
-        {
-            request();
-        }
-    }
-    readonly ConcurrentQueue<Action> Requests = new();
-    /// <summary>
-    /// Ends the MCP Session
-    /// </summary>
-    public void Dispose()
-    {
-        try
-        {
-            cts.Cancel();
-            Listener.Stop();
-            Listener.Close();
-        }
-        catch (Exception ex)
-        {
-            LogService.LogError($"MCP Stop error: {ex.Message}");
-        }
-        finally
-        {
-            cts.Dispose();
+            requestLifetime.Cancel();
+            try { await run.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (requestLifetime.IsCancellationRequested) { }
         }
     }
 
-    static void ForTools(Type Class, Action<MethodInfo> action)
+    private async Task<T> RunOnMainThreadAsync<T>(Func<ValueTask<T>> action, CancellationToken token)
     {
-        foreach (var method in Class.GetMethods().Where(m => m.GetCustomAttribute(typeof(DescriptionAttribute)) != null))
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<Action> pending;
+        lock (requests)
         {
-            action(method);
+            pending = requests.AddLast(() =>
+            {
+                if (!token.IsCancellationRequested)
+                    _ = CompleteDispatchAsync(action, completion, token);
+            });
+        }
+        using var registration = token.Register(() =>
+        {
+            lock (requests)
+            {
+                if (pending.List != null) requests.Remove(pending);
+            }
+            completion.TrySetCanceled(token);
+        });
+        return await completion.Task.ConfigureAwait(false);
+    }
+
+    private static async Task CompleteDispatchAsync<T>(Func<ValueTask<T>> action,
+        TaskCompletionSource<T> completion, CancellationToken token)
+    {
+        try { completion.TrySetResult(await action().ConfigureAwait(false)); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { completion.TrySetCanceled(token); }
+        catch (Exception ex) { completion.TrySetException(ex); }
+    }
+
+    /// <summary>Processes queued tool calls on Unity's main thread.</summary>
+    public void Update()
+    {
+        for (int i = 0; i < MaxDispatchesPerFrame; i++)
+        {
+            Action request;
+            lock (requests)
+            {
+                if (requests.First == null) break;
+                request = requests.First.Value;
+                requests.RemoveFirst();
+            }
+            request();
         }
     }
+
+    /// <summary>Stops listening and cancels queued or ongoing requests.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        lifetime.Cancel();
+        listener.Close();
+        _ = FinishListeningAsync();
+    }
+
+    private async Task FinishListeningAsync()
+    {
+        try { await listening.ConfigureAwait(false); }
+        catch (Exception ex) { LogService.LogErrorConcurrent($"MCP listener stopped: {ex.Message}"); }
+        finally
+        {
+            lifetime.Dispose();
+        }
+    }
+
+    private static IEnumerable<MethodInfo> ToolMethods(Type type, BindingFlags flags) =>
+        type.GetMethods(flags).Where(method => !method.ContainsGenericParameters &&
+            method.GetCustomAttribute<DescriptionAttribute>() != null);
+
     [Description("Checks if NeoModLoader MCP Service is active. (No response = not active)")]
-    public static string GETMCPStatus() => "NeoModLoader MCP is running. Refer to the documentation https://markamibox.github.io/worldbox-modding-box/#/index to learn more about Worldbox modding";
+    public static string GETMCPStatus() => "NeoModLoader MCP is running.";
 
     [Description("Gets the active mod declare (the mod that is using this service)")]
     public string GetDeclare() => Declare.Name;
@@ -181,28 +264,41 @@ public class MCPService : IDisposable
         }
         return ModReloadService.ReloadMod(Declare) ? "Successfully reloaded" : "Failed to reload!";
     }
-    
-    [Description(@"Calls a static method in your mod, where MethodSignature is ""NameSpace.Class:Method"" arguments will always arrive as System.Text.Json.JsonElement. the returning object will be serialized as a JSON with only its public properties, unless its a string or primitive type")]
-    public object CallModMethod(string MethodSignature, object[] arguments)
+
+    [Description("Calls a public static method explicitly registered by the host mod. MethodSignature is TypeName:Method.")]
+    public object CallModMethod(string MethodSignature, JsonElement[] arguments)
     {
-         string[] Sig = MethodSignature.Split(':');
-         if (!WorldBoxMod.TryGetLoadedMod(Declare, out var mod))
-         {
-             throw new McpException("failed to find main mod class. this shouldnt happen");
-         }
-         var method = mod.GetType().Assembly.GetType(Sig[0])
-             ?.GetMethod(Sig[1], BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
-         if (method == null)
-         {
-             throw new McpException($"failed to find Mod Method with signature {MethodSignature}");
-         }
-         if (method.GetParameters().Length != arguments.Length)
-         {
-             throw new McpException($"methods argument count mismatch! expected {method.GetParameters().Length}, got {arguments.Length}");
-         }
-         return method.Invoke(null, arguments);
+        if (!WorldBoxMod.TryGetLoadedMod(Declare, out var mod))
+            throw new McpException("The host mod is not loaded.");
+
+        var methods = customMethods.Where(method => method.DeclaringType.Assembly == mod.GetType().Assembly &&
+            $"{method.DeclaringType.FullName}:{method.Name}" == MethodSignature).ToArray();
+        if (methods.Length != 1)
+            throw new McpException("The method must be uniquely registered by this host mod.");
+
+        var method = methods[0];
+        var parameters = method.GetParameters();
+        if (arguments == null || parameters.Length != arguments.Length)
+            throw new McpException($"Expected {parameters.Length} method arguments.");
+
+        var bound = new object[parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            try
+            {
+                bound[i] = parameters[i].ParameterType == typeof(JsonElement)
+                    ? arguments[i]
+                    : JsonSerializer.Deserialize(arguments[i].GetRawText(), parameters[i].ParameterType);
+            }
+            catch (Exception error) when (error is JsonException or NotSupportedException)
+            {
+                throw new McpException($"Argument '{parameters[i].Name}' must be {parameters[i].ParameterType.Name}.");
+            }
+        }
+
+        return method.Invoke(null, bound);
     }
-    
+
     // ------------------------------------------------------------------ NeoModLoader
 
     [Description("Lists every mod NeoModLoader recognizes, with its uid, version, load state and whether it is enabled.")]
@@ -358,7 +454,7 @@ public class MCPService : IDisposable
     }
     // for: testing a change in another reloadable mod. can go wrong: only [Hotfixable] methods change, a compile error leaves the old code running
     [Description("Recompiles and reloads any loaded IReloadable mod by its uid (see ListLoadedMods). ReloadMod only does the mod that hosts this server.")]
-    public static string ReloadModByUid(string uid) 
+    public static string ReloadModByUid(string uid)
     {
         foreach (IMod mod in WorldBoxMod.LoadedMods)
         {
@@ -368,10 +464,10 @@ public class MCPService : IDisposable
         }
         return "no loaded mod with uid " + uid;
     }
- 
+
     // for: errors with their stack trace, also the ones from before the server started. can go wrong: a log that is being written can end in half a line
     [Description("Reads the end of Unity's Player.log. filter keeps lines containing it, after adds that many lines behind each match (stack traces). Try filter=Exception after=15.")]
-    public static string ReadLogFile(int lines = 80, string filter = null, int after = 0) 
+    public static string ReadLogFile(int lines = 80, string filter = null, int after = 0)
     {
         using var file = new FileStream(Application.consoleLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         file.Seek(-Math.Min(file.Length, 2_000_000), SeekOrigin.End);
@@ -393,16 +489,16 @@ public class MCPService : IDisposable
         : $"map {MapBox.width}x{MapBox.height}\nunits {World.world.units.Count}\nbuildings {World.world.buildings.Count}\ncities {World.world.cities.Count}\n" +
           $"kingdoms {World.world.kingdoms.Count}\nyear {Date.getCurrentYear()}\nspeed {Config.time_scale_asset.id}\npaused {Config.paused}\n" +
           $"speed ids: {string.Join(", ", AssetManager.time_scales.list.Select(a => a.id))}";
- 
+
     // for: the same test at another speed. can go wrong: changes the player's game, the fastest speeds make big worlds crawl
     [Description("Sets the world speed by id (see GetSimState). Changes game state.")]
-    public static string SetSpeed(string id) 
+    public static string SetSpeed(string id)
     {
         if (!AssetManager.time_scales.has(id)) return "unknown speed id, see GetSimState";
         Config.setWorldSpeed(id, true);
         return "speed " + Config.time_scale_asset.id;
     }
- 
+
     // for: stopping the world to look at it. can go wrong: the pause button of the UI may show the old state
     [Description("Pauses or unpauses the world. Changes game state.")]
     public static string SetPaused(bool paused)
@@ -410,20 +506,20 @@ public class MCPService : IDisposable
         Config.paused = paused;
         return "paused " + Config.paused;
     }
- 
+
     // for: the same start for every test. can go wrong: EVERYTHING UNSAVED IN THE OPEN WORLD IS LOST. loading takes seconds, wait with GetSimState
     [Description("Loads the save in a slot. The open world is NOT saved first. Returns at once, poll GetSimState until the world is ready.")]
-    public static string LoadSaveSlot(int slot) 
+    public static string LoadSaveSlot(int slot)
     {
         if (!SaveManager.doesSaveExist(SaveManager.getSlotSavePath(slot))) return "no save in slot " + slot;
         SaveManager.setCurrentSlot(slot);
         World.world.save_manager.startLoadSlot();
         return "loading slot " + slot;
     }
- 
+
     // for: getting ids for GetObject. can go wrong: the order is the game's, not sorted
     [Description("Lists ids and names of living things. kind: unit, city, kingdom or building.")]
-    public static string ListObjects(string kind, int count = 20, int skip = 0) 
+    public static string ListObjects(string kind, int count = 20, int skip = 0)
     {
         if (NoWorld) return "no world ready";
         IEnumerable<NanoObject> list = kind switch
@@ -437,16 +533,16 @@ public class MCPService : IDisposable
         if (list == null) return "kind is unit, city, kingdom or building";
         return string.Join("\n", list.Where(o => o.isAlive()).Skip(skip).Take(Math.Min(count, 200)).Select(Describe));
     }
- 
+
     // for: what one unit / city / building is right now. can go wrong: a dead object may already be reused for a new one
     [Description("Summary of one unit, city, kingdom or building by id. For more fields use ReadPath.")]
-    public static string GetObject(string kind, long id) 
+    public static string GetObject(string kind, long id)
     {
         if (NoWorld) return "no world ready";
         NanoObject found = Find(kind, id);
         return found == null ? $"no {kind} with id {id}" : Describe(found);
     }
- 
+
     static NanoObject Find(string kind, long id) => kind switch
     {
         "unit" => World.world.units.get(id),
@@ -455,7 +551,7 @@ public class MCPService : IDisposable
         "building" => World.world.buildings.get(id),
         _ => null
     };
- 
+
     static string Describe(NanoObject thing) => thing switch
     {
         Actor a => $"unit {a.getID()} | {a.getName()} | {a.asset.id} | age {a.getAge()} | health {a.getHealth()} | tile {a.current_tile?.x},{a.current_tile?.y} | kingdom {a.kingdom?.name} | city {a.city?.name} | alive {a.isAlive()}",
@@ -464,10 +560,10 @@ public class MCPService : IDisposable
         Building b => $"building {b.getID()} | {b.asset.id} | tile {b.current_tile?.x},{b.current_tile?.y} | kingdom {b.kingdom?.name} | usable {b.isUsable()} | alive {b.isAlive()}",
         _ => thing.ToString()
     };
- 
+
     // for: looking at any value without writing a tool for it. can go wrong: fields only (a property could change something), big lists show the first 20
     [Description("Reads fields by path, read only. Start: world, unit:ID, city:ID, kingdom:ID, building:ID or type:ClassName (static fields). Then .field, .index or .key. Example: unit:12.data.health")]
-    public static string ReadPath(string path) 
+    public static string ReadPath(string path)
     {
         string[] parts = path.Split('.');
         string[] root = parts[0].Split(':');
@@ -493,7 +589,7 @@ public class MCPService : IDisposable
         }
         return value == null ? Dump(type, null) : Dump(value.GetType(), value);
     }
- 
+
     static string Dump(Type type, object value)
     {
         if (value is string || type.IsPrimitive || type.IsEnum || value is decimal) return value.ToString();
@@ -514,10 +610,10 @@ public class MCPService : IDisposable
         string text = value is ICollection c ? $"{value.GetType().Name} Count {c.Count}" : value?.ToString() ?? "null";
         return text.Length > 100 ? text.Substring(0, 100) + "..." : text;
     }
- 
+
     // for: "is my patch even there, and who else patches this". can go wrong: a wrong name finds nothing
     [Description("Lists the Harmony patches on a method: ClassName and MethodName of the game or a mod.")]
-    public static string GetPatches(string className, string methodName) 
+    public static string GetPatches(string className, string methodName)
     {
         Type type = AccessTools.TypeByName(className);
         if (type == null) return "no class " + className;
@@ -533,10 +629,10 @@ public class MCPService : IDisposable
         }
         return text.Length == 0 ? "no method " + methodName : text.ToString();
     }
- 
+
     // for: the game's own times. can go wrong: benchmarking itself costs a little and stays on until enable=false. a row that did not run keeps its old time
     [Description("The game's own benchmark rows of a group (game_total, actors, buildings, sim_zones ...), last frame in ms. The first call switches benchmarking on: call again.")]
-    public static string GetBenchmarks(string group = "game_total", bool enable = true) 
+    public static string GetBenchmarks(string group = "game_total", bool enable = true)
     {
         bool was = Bench.bench_enabled;
         Bench.bench_enabled = enable;
@@ -545,10 +641,10 @@ public class MCPService : IDisposable
         var rows = Bench.getGroup(group).dict_data.Values.OrderByDescending(d => d.latest_result).ToList();
         return rows.Count == 0 ? "no rows in group " + group : string.Join("\n", rows.Select(d => $"{d.id} {d.latest_result * 1000:0.000}"));
     }
- 
+
     // for: the agent seeing the screen. can go wrong: the file is there one frame later, not at once
     [Description("Saves a screenshot as png and returns the path.")]
-    public static string Screenshot(string name = "mcp") 
+    public static string Screenshot(string name = "mcp")
     {
         string folder = Path.Combine(Application.persistentDataPath, "mcp_screenshots");
         Directory.CreateDirectory(folder);
