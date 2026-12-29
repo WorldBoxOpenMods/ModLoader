@@ -53,6 +53,41 @@ note: standard mobile versions are IL2CPP and cant be modded normally. so you ne
 3. move NeoModLoader to files/Worldbox/mods
 4. enable experimental mode and launch the game with JIT enabled
 
+### Built-in MCP debugging
+
+MCP is off by default. Run separate WorldBox copies with their own permissions. They can share the same settings file. Command-line overrides apply only to the current process.
+
+```sh
+./game-a/worldbox --debug=readonly
+./game-b/worldbox --debug=full
+```
+
+Use `--debug` to start with the configured permissions or `--debug=off` to disable the service for one launch. On first startup NML creates `mods_config/NeoModLoader.MCP.json` in the game's save directory with these defaults.
+
+```json
+{
+  "enabled": false,
+  "port": 0,
+  "access": "readonly"
+}
+```
+
+- Set `enabled` to `true` for automatic startup. Port `0` lets the OS select a free port. Use `--mcp-port=5050` to request a preferred port for one process. If the preferred port is busy, NML selects a free one.
+- Choose an `access` profile below. When omitted, NML reads the legacy `gameWrites` and `debugToolboxControl` flags.
+
+| Profile | Tools |
+| --- | --- |
+| `readonly` | Events, runtime stats, object inspection, public field reads, trace reads, `list_mods`, `get_patches`, `read_log_file` and `get_game_info` |
+| `reload` | Read-only tools plus `reload_mod_by_uid`. Failed reloads retain the last successful method patches. |
+| `control` | Read-only tools plus C# scripts, field writes, method calls, handle release and trace management |
+| `full` | All 16 tools, including script execution and hot reload |
+
+Call `get_game_info` with `{"fields":["fps","screen.width","world.units"]}` to read only FPS, screen width and unit count. Names are case-sensitive and results retain their nested structure. Select `world` or `screen` for the whole group. Omit `fields` for the full snapshot or pass an empty array for `{}`.
+
+Scripts run with the game's process permissions. Enable `control` and `full` only for trusted clients. Use `list_mods` to obtain handles for loaded mods.
+
+Each process creates a separate `nml-mcp-<pid>.json` in the save directory. Identify the target by `gamePath`, `pid` and `profile`. Configure a Streamable HTTP client with the actual `url` and `token` from that same file. Send `Authorization: Bearer <token>` on each request. The service listens on loopback, generates a fresh token at startup and removes its own session file on normal shutdown.
+
 <h2 align="center">Others</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-en.yaml&title=%5BBug%5D%3A+">

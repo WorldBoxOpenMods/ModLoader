@@ -33,6 +33,41 @@
 
 推荐在创意工坊订阅该加载器以便自动更新(自动更新只有当该加载器已安装才会生效)
 
+### 内置 MCP 调试服务
+
+MCP 默认关闭。直接给每个 WorldBox 副本传启动参数即可并行调试。两个副本可以共用同一份配置，命令行只影响当前进程。
+
+```sh
+./game-a/worldbox --debug=readonly
+./game-b/worldbox --debug=full
+```
+
+单独传 `--debug` 沿用配置中的权限。`--debug=off` 可为本次启动关闭服务。首次加载 NML 后，游戏存档目录中的 `mods_config/NeoModLoader.MCP.json` 默认为
+
+```json
+{
+  "enabled": false,
+  "port": 0,
+  "access": "readonly"
+}
+```
+
+- `enabled` 为 `true` 时自动启动服务。`port` 为 `0` 时由系统分配空闲端口。可用 `--mcp-port=5050` 为单个实例指定首选端口。首选端口已占用时会自动换用空闲端口。
+- `access` 支持下表中的四种权限。省略时兼容旧配置的 `gameWrites` 和 `debugToolboxControl`。
+
+| 权限 | 可用工具 |
+| --- | --- |
+| `readonly` | 事件、运行统计、对象检查、公开字段读取、追踪读取、`list_mods`、`get_patches`、`read_log_file` 和 `get_game_info` |
+| `reload` | 只读工具和 `reload_mod_by_uid`，失败时保留上次成功的方法补丁 |
+| `control` | 只读工具和 C# 脚本、字段写入、方法调用、句柄释放、追踪启停 |
+| `full` | 以上全部 16 个工具，包括脚本执行和热重载 |
+
+调用 `get_game_info` 时，可用 `{"fields":["fps","screen.width","world.units"]}` 只读取帧率、屏幕宽度和单位数。字段名区分大小写，返回值保留嵌套结构。`world` 或 `screen` 可选取整组。省略 `fields` 返回完整信息，空数组返回 `{}`。
+
+脚本拥有游戏进程的权限，仅对可信客户端启用 `control` 和 `full`。从 `list_mods` 获取已加载模组的对象句柄。
+
+每个进程在存档目录生成独立的 `nml-mcp-<进程号>.json`。用 `gamePath`、`pid` 和 `profile` 识别目标实例，使用同一文件中的实际 `url` 和 `token` 配置 Streamable HTTP 客户端。每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌，正常退出时清理本进程的会话文件。
+
 <h2 align="center">其他相关</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-zh.yaml&title=%5BBug%5D%3A+">

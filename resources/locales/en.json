@@ -120,6 +120,7 @@
   "mod_hub_info": "More info",
   "mod_hub_info_no_description": "This mod has no description.",
   "mod_hub_workshop_page": "Workshop page",
+  "mod_hub_open_url": "Mod URL",
   "mod_hub_open_folder": "Open folder",
   "mod_hub_configure": "Configure",
   "mod_hub_reload": "Reload mod (developer tool: recompiles and patches its code)",

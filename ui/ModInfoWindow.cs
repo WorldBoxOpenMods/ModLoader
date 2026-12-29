@@ -28,9 +28,9 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
     private Text author;
     private Text notice;
     private Text description;
-    private SimpleButton workshop_button;
-    private SimpleButton unsubscribe_button;
-
+    private ModHubFrame frame;
+    private SimpleButton workshop_button, unsubscribe_button;
+    static ModHubToolbar CustomBar;
     public static void ShowWindow(ModDeclare pMod)
     {
         Instance.mod = pMod;
@@ -39,7 +39,7 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
 
     protected override void Init()
     {
-        ModHubFrame frame = ModHubFrame.Create(BackgroundTransform, true);
+        frame = ModHubFrame.Create(BackgroundTransform, true);
         CreateHeader(frame.Header.transform);
         CreateBody();
         CreateButtons(frame.Footer);
@@ -53,6 +53,16 @@ internal class ModInfoWindow : AbstractWindow<ModInfoWindow>
 
     private void ShowMod()
     {
+        if (CustomBar)
+        {
+            DestroyImmediate(CustomBar.gameObject);
+        }
+        if(WorldBoxMod.TryGetLoadedMod(mod, out IMod loadedMod) && loadedMod is ICustomizable customizable)
+        {
+            CustomBar = ModHubToolbar.Create(frame.transform, "CustomModToolbar");
+            CustomBar.transform.SetSiblingIndex(frame.Footer.transform.GetSiblingIndex());
+            customizable.OnInfoOpen(CustomBar);
+        }
         InstalledMod installed = ModManagerService.Describe(mod);
         bool from_workshop = InstalledMod.TryGetWorkshopId(mod.FolderPath, CoreConstants.GameId, out workshop_id);
 

@@ -11,7 +11,6 @@ using NeoModLoader.api;
 using NeoModLoader.api.attributes;
 using NeoModLoader.constants;
 using NeoModLoader.services;
-using ExceptionHandler = Mono.Cecil.Cil.ExceptionHandler;
 using Instruction = Mono.Cecil.Cil.Instruction;
 using MemoryStream = System.IO.MemoryStream;
 using OpCode = Mono.Cecil.Cil.OpCode;
@@ -27,7 +26,8 @@ internal static class ModReloadUtils
     private static string _new_compiled_dll_path;
     private static string _new_compiled_pdb_path;
     private static AssemblyDefinition _old_assembly_definition;
-    private static Assembly _new_runtime_assembly;
+    private static ModuleDefinition _new_module;
+    private static Lazy<Assembly> _new_runtime_assembly;
     private static Dictionary<string, MethodDefinition> _old_method_definitions_by_identity = new();
     private static Dictionary<string, FieldDefinition> _old_field_definitions_by_identity = new();
     private static Dictionary<OpCode, System.Reflection.Emit.OpCode> _op_code_map = new();
@@ -35,60 +35,49 @@ internal static class ModReloadUtils
     private static Dictionary<MethodDefinition, MethodInfo> _generated_methods_by_definition = new();
 
     private static Dictionary<Type, MethodInfo> _emit_method_cache = new();
-
-    private static readonly Dictionary<MethodInfo, Detour> _replacement_detours = new();
-    private static readonly Dictionary<MethodInfo, MethodInfo> _replacement_methods = new();
-    private static readonly List<object> _generated_wrapper_delegates = new();
-    private static readonly List<Type> _generated_wrapper_types = new();
+    private static readonly Dictionary<Assembly, byte[]> _original_assemblies = new();
+    private static readonly Dictionary<Assembly, List<Detour>> _active_patches = new();
 
     internal static bool Prepare(IReloadable pMod, ModDeclare pModDeclare)
     {
         _mod = pMod;
         _mod_declare = pModDeclare;
+        _new_compiled_dll_path = Path.Combine(Paths.CompiledModsPath, $"{pModDeclare.UID}.dll");
+        _new_compiled_pdb_path = Path.Combine(Paths.CompiledModsPath, $"{pModDeclare.UID}.pdb");
 
-        _new_compiled_dll_path = Path.Combine(Paths.CompiledModsPath, $"{_mod_declare.UID}.dll");
-        _new_compiled_pdb_path = Path.Combine(Paths.CompiledModsPath, $"{_mod_declare.UID}.pdb");
-
-        try
+        var loaded = pMod.GetType().Assembly;
+        if (!_original_assemblies.TryGetValue(loaded, out var original))
         {
-            _old_assembly_definition.Dispose();
-            _old_assembly_definition = null;
-        }
-        catch (Exception)
-        {
-            // ignored
-        }
-
-        _old_method_definitions_by_identity.Clear();
-        _old_field_definitions_by_identity.Clear();
-        _generated_methods_by_definition.Clear();
-        _new_runtime_assembly = null;
-        _generated_wrapper_delegates.Clear();
-        _generated_wrapper_types.Clear();
-        foreach (var detour in _replacement_detours.Values)
-        {
-            detour.Dispose();
+            if (!File.Exists(_new_compiled_dll_path))
+            {
+                LogService.LogError($"No compiled DLL found for mod {pModDeclare.UID}.");
+                return false;
+            }
+            original = File.ReadAllBytes(_new_compiled_dll_path);
         }
 
-        _replacement_detours.Clear();
-        _replacement_methods.Clear();
-
-        if (!File.Exists(_new_compiled_dll_path))
+        _old_assembly_definition = AssemblyDefinition.ReadAssembly(new MemoryStream(original, false));
+        if (_old_assembly_definition.MainModule.Mvid != loaded.ManifestModule.ModuleVersionId)
         {
-            LogService.LogError($"No compiled dll found for mod {_mod_declare.UID}");
+            LogService.LogError($"The cached DLL for {pModDeclare.UID} does not match the loaded mod. Restart required.");
             return false;
         }
 
-        if (File.Exists(_new_compiled_pdb_path + ".bak"))
-        {
-            File.Delete(_new_compiled_pdb_path + ".bak");
-        }
-
-        File.Copy(_new_compiled_dll_path, _new_compiled_dll_path + ".bak", true);
-        _old_assembly_definition = AssemblyDefinition.ReadAssembly(_new_compiled_dll_path + ".bak");
-
-
+        _original_assemblies[loaded] = original;
         return true;
+    }
+
+    internal static void Finish()
+    {
+        _old_assembly_definition?.Dispose();
+        _old_assembly_definition = null;
+        _old_method_definitions_by_identity.Clear();
+        _old_field_definitions_by_identity.Clear();
+        _generated_methods_by_definition.Clear();
+        _new_module = null;
+        _new_runtime_assembly = null;
+        _mod = null;
+        _mod_declare = null;
     }
 
     internal static bool CompileNew()
@@ -127,10 +116,10 @@ internal static class ModReloadUtils
 
     private static bool IsHotfixable(MethodDefinition methodDefinition)
     {
-        return methodDefinition.CustomAttributes.Any(
-            attribute => attribute.AttributeType.FullName == typeof(HotfixableAttribute).FullName 
-                         || methodDefinition.DeclaringType.CustomAttributes.Any(attribute => attribute.AttributeType.FullName == typeof(HotfixableAttribute).FullName)
-        );
+        return methodDefinition.CustomAttributes.Any(attribute =>
+                   attribute.AttributeType.FullName == typeof(HotfixableAttribute).FullName)
+               || methodDefinition.DeclaringType.CustomAttributes.Any(attribute =>
+                   attribute.AttributeType.FullName == typeof(HotfixableAttribute).FullName);
     }
 
     private static bool IsCompilerGenerated(Mono.Cecil.ICustomAttributeProvider provider)
@@ -437,13 +426,10 @@ internal static class ModReloadUtils
         var runtimeType = runtimeAssembly?.GetType(ToReflectionTypeName(typeReference.FullName));
         if (runtimeType != null) return runtimeType;
 
-        runtimeType = AccessTools.TypeByName(ToReflectionTypeName(typeReference.FullName));
-        if (runtimeType != null) return runtimeType;
+        if (_new_module?.GetType(typeReference.FullName) != null)
+            return _new_runtime_assembly.Value.GetType(ToReflectionTypeName(typeReference.FullName));
 
-        runtimeType = _new_runtime_assembly?.GetType(ToReflectionTypeName(typeReference.FullName));
-        if (runtimeType != null) return runtimeType;
-
-        runtimeType = FindLoadedType(typeReference.FullName);
+        runtimeType = AccessTools.TypeByName(ToReflectionTypeName(typeReference.FullName)) ?? FindLoadedType(typeReference.FullName);
         if (runtimeType != null) return runtimeType;
 
         try
@@ -665,7 +651,7 @@ internal static class ModReloadUtils
 
     private static MethodInfo ResolveNewRuntimeMethod(MethodDefinition newMethodDefinition)
     {
-        return _new_runtime_assembly?.ManifestModule.ResolveMethod(newMethodDefinition.MetadataToken.ToInt32()) as MethodInfo;
+        return _new_runtime_assembly.Value.ManifestModule.ResolveMethod(newMethodDefinition.MetadataToken.ToInt32()) as MethodInfo;
     }
 
     private static MemberInfo MatchMethodReferenceOnType(MethodReference methodReference,
@@ -719,45 +705,14 @@ internal static class ModReloadUtils
     }
 
     /// <summary>
-    ///     Attempts a definition-level detour for a changed generic method: the old generic
-    ///     definition is redirected straight to the new assembly's generic definition. Runtime
-    ///     support varies (value-type instantiations JIT'd before the patch keep the old body);
-    ///     failures degrade to the regular "restart required" warning.
-    /// </summary>
-    private static void TryGenericDefinitionDetour(MethodDefinition hotfixable_method)
-    {
-        try
-        {
-            var old_method = ResolveOldRuntimeMethod(hotfixable_method);
-            var new_method = ResolveNewRuntimeMethod(hotfixable_method);
-            if (old_method == null || new_method == null)
-            {
-                LogService.LogWarning(
-                    $"Skip hotfix method {hotfixable_method.FullName}: generic detour could not resolve both definitions.");
-                return;
-            }
-
-            ApplyReplacement(old_method, new_method);
-            LogService.LogInfo(
-                $"[Hotfix] generic definition detoured {old_method.DeclaringType?.Name}::{old_method.Name} -> new assembly " +
-                "(value-type instantiations JIT'd before this patch keep the old body until restart)");
-        }
-        catch (Exception e)
-        {
-            LogService.LogWarning(
-                $"Skip hotfix method {hotfixable_method.FullName}: generic detour is not supported by the runtime " +
-                $"({e.Message}); restart required.");
-        }
-    }
-
-    /// <summary>
     ///     Warns when the changed body of a hotfixable async/iterator method lives only in its
     ///     compiler-generated state machine and the method stub itself did not change - such
     ///     changes cannot be hotfixed and silently keeping the old body would be confusing.
     /// </summary>
-    private static void WarnChangedAsyncStateMachines(List<MethodDefinition> methodDefinitions,
+    private static bool HasChangedAsyncStateMachines(List<MethodDefinition> methodDefinitions,
         List<MethodDefinition> changedRoots)
     {
+        bool changed = false;
         foreach (var generated in methodDefinitions)
         {
             if (!generated.HasBody || !IsCompilerGenerated(generated)) continue;
@@ -775,10 +730,12 @@ internal static class ModReloadUtils
             if (!TryGetOldMethod(generated, out var oldGenerated)
                 || !HasMethodBodyChanged(oldGenerated, generated)) continue;
 
+            changed = true;
             LogService.LogWarning(
                 $"[Hotfix] {owner.FullName} changed but its body lives in a compiler-generated state machine; " +
                 "it cannot be hotfixed this session - restart required.");
         }
+        return changed;
     }
 
     private static bool TryGetOldMethod(MethodDefinition methodDefinition, out MethodDefinition oldMethodDefinition)
@@ -911,14 +868,16 @@ internal static class ModReloadUtils
                     if (old_runtime_method != null) return old_runtime_method;
                 }
 
-                // Prefer the old assembly's declaring type so static state stays continuous; when
-                // the type is new-only (e.g. a re-numbered closure class) or the old type lacks the
-                // member (same name, changed captured variables), fall back to the new assembly.
+                // Prefer the loaded type to retain its static state and live instances.
+                // An instance member of the new type cannot receive an instance of the old type.
                 var declaring_runtime_type = ResolveRuntimeType(methodReference.DeclaringType, generic_context);
                 var member = MatchMethodReferenceOnType(methodReference, generic_context, declaring_runtime_type);
-                if (member == null && _new_runtime_assembly != null)
+                if (member != null) return member;
+                var resolved_in_new_module = resolvedMethod?.Module == _new_module;
+                if (resolved_in_new_module)
                 {
-                    var new_declaring_type = _new_runtime_assembly.GetType(
+                    if (methodReference.HasThis && declaring_runtime_type?.Assembly == _mod.GetType().Assembly) return null;
+                    var new_declaring_type = _new_runtime_assembly.Value.GetType(
                         ToReflectionTypeName(methodReference.DeclaringType.FullName));
                     if (new_declaring_type != null && new_declaring_type != declaring_runtime_type)
                     {
@@ -934,9 +893,8 @@ internal static class ModReloadUtils
                     {
                         // The fresh assembly shares its name with the old one; route new-module
                         // tokens to the freshly loaded assembly explicitly.
-                        var target_assembly = resolved_in_old_module
-                            ? FindLoadedAssembly(resolvedMethod.Module.Assembly.Name.Name)
-                            : _new_runtime_assembly ?? FindLoadedAssembly(resolvedMethod.Module.Assembly.Name.Name);
+                        var target_assembly = resolved_in_new_module ? _new_runtime_assembly.Value
+                            : FindLoadedAssembly(resolvedMethod.Module.Assembly.Name.Name);
                         return target_assembly?.ManifestModule.ResolveMethod(resolvedMethod.MetadataToken.ToInt32()) as MemberInfo;
                     }
                 }
@@ -971,9 +929,12 @@ internal static class ModReloadUtils
 
                 var declaring_runtime_type = ResolveRuntimeType(fieldReference.DeclaringType, generic_context);
                 var runtime_field = MatchFieldReferenceOnType(fieldReference, declaring_runtime_type);
-                if (runtime_field == null && _new_runtime_assembly != null)
+                if (runtime_field != null) return runtime_field;
+                var resolved_in_new_module = resolvedField?.Module == _new_module;
+                if (resolved_in_new_module)
                 {
-                    var new_declaring_type = _new_runtime_assembly.GetType(
+                    if (!resolvedField.IsStatic && declaring_runtime_type?.Assembly == _mod.GetType().Assembly) return null;
+                    var new_declaring_type = _new_runtime_assembly.Value.GetType(
                         ToReflectionTypeName(fieldReference.DeclaringType.FullName));
                     if (new_declaring_type != null && new_declaring_type != declaring_runtime_type)
                     {
@@ -987,9 +948,8 @@ internal static class ModReloadUtils
                 {
                     if (resolvedField != null)
                     {
-                        var target_assembly = resolved_in_old_module
-                            ? FindLoadedAssembly(resolvedField.Module.Assembly.Name.Name)
-                            : _new_runtime_assembly ?? FindLoadedAssembly(resolvedField.Module.Assembly.Name.Name);
+                        var target_assembly = resolved_in_new_module ? _new_runtime_assembly.Value
+                            : FindLoadedAssembly(resolvedField.Module.Assembly.Name.Name);
                         return target_assembly?.ManifestModule.ResolveField(resolvedField.MetadataToken.ToInt32()) as MemberInfo;
                     }
                 }
@@ -1067,201 +1027,176 @@ internal static class ModReloadUtils
         _op_code_map.Add(Mono.Cecil.Cil.OpCodes.Tail, OpCodes.Tailcall);
     }
 
-    internal static bool PatchHotfixMethodsNT()
+    private static bool HasCompatibleInstanceLayout(IEnumerable<TypeDefinition> newTypes)
     {
-        if (_op_code_map.Count == 0)
+        var originals = EnumerateTypesRecursive(_old_assembly_definition.MainModule.Types)
+            .ToDictionary(type => type.FullName);
+        foreach (var type in newTypes)
         {
-            InitializeOpcodeMap();
+            if (!originals.TryGetValue(type.FullName, out var original)) continue;
+            var oldFields = original.Fields.Where(field => !field.IsStatic)
+                .Select(field => (GetFieldIdentity(field), field.Offset, field.IsInitOnly));
+            var newFields = type.Fields.Where(field => !field.IsStatic)
+                .Select(field => (GetFieldIdentity(field), field.Offset, field.IsInitOnly));
+            if (original.BaseType?.FullName == type.BaseType?.FullName &&
+                original.ClassSize == type.ClassSize && original.PackingSize == type.PackingSize &&
+                original.IsExplicitLayout == type.IsExplicitLayout &&
+                original.IsSequentialLayout == type.IsSequentialLayout && oldFields.SequenceEqual(newFields))
+                continue;
+
+            LogService.LogWarning($"[Hotfix] Instance layout changed for {type.FullName}. Restart required.");
+            return false;
         }
+
+        return true;
+    }
+
+    internal static bool PatchHotfixMethodsNT(Func<bool> finish)
+    {
+        if (_op_code_map.Count == 0) InitializeOpcodeMap();
 
         var assembly_bytes = File.ReadAllBytes(_new_compiled_dll_path);
         var pdb_bytes = File.ReadAllBytes(_new_compiled_pdb_path);
-        _new_runtime_assembly = Assembly.Load(assembly_bytes, pdb_bytes);
         using var f_stream = new MemoryStream(assembly_bytes);
         using var p_stream = new MemoryStream(pdb_bytes);
-        var assembly_definition = AssemblyDefinition.ReadAssembly(f_stream, new ReaderParameters
+        using var assembly_definition = AssemblyDefinition.ReadAssembly(f_stream, new ReaderParameters
         {
             ReadSymbols = true,
             SymbolStream = p_stream,
             SymbolReaderProvider = new PdbReaderProvider()
         });
 
-        var method_definitions = EnumerateTypesRecursive(assembly_definition.MainModule.Types)
-            .SelectMany(type => type.Methods)
-            .Where(method => method.HasBody)
-            .ToList();
+        var types = EnumerateTypesRecursive(assembly_definition.MainModule.Types);
+        if (!HasCompatibleInstanceLayout(types)) return false;
 
-        var changed_hotfix_roots = new List<MethodDefinition>();
-        foreach (var hotfixable_method in method_definitions.Where(IsHotfixable))
+        var methods = types.SelectMany(type => type.Methods).Where(method => method.HasBody).ToList();
+        var rebuiltMethods = methods.ToDictionary(GetMethodIdentity);
+        foreach (var entry in _old_method_definitions_by_identity)
         {
-            if (TryGetOldMethod(hotfixable_method, out var old_hotfixable_method)
-                && !HasMethodBodyChanged(old_hotfixable_method, hotfixable_method))
-            {
-                continue;
-            }
-
-            if (IsGenericHotfixUnsupported(hotfixable_method))
-            {
-                TryGenericDefinitionDetour(hotfixable_method);
-                continue;
-            }
-
-            changed_hotfix_roots.Add(hotfixable_method);
+            var original = entry.Value;
+            if (!original.HasBody || !IsHotfixable(original)) continue;
+            if (rebuiltMethods.TryGetValue(entry.Key, out var rebuilt) && rebuilt.IsStatic == original.IsStatic) continue;
+            LogService.LogWarning($"[Hotfix] Signature changed for {original.FullName}. Restart required.");
+            return false;
         }
 
-        LogService.LogInfo($"[Hotfix] changed roots ({changed_hotfix_roots.Count}): " +
-                           string.Join(", ", changed_hotfix_roots.Select(m => m.FullName)));
-        WarnChangedAsyncStateMachines(method_definitions, changed_hotfix_roots);
-
-        HashSet<MethodDefinition> methods_to_create = new();
-        List<(MethodInfo OldMethod, MethodDefinition NewMethod)> methods_to_replace = new();
-
-        foreach (var new_method in CollectHotfixTargets(changed_hotfix_roots))
-        {
-            if (IsGenericHotfixUnsupported(new_method))
-            {
-                LogService.LogWarning($"Skip hotfix method {new_method.FullName} because generic hotfix is not supported.");
-                continue;
-            }
-
-            if (TryGetOldMethod(new_method, out var old_method_definition))
-            {
-                if (!HasMethodBodyChanged(old_method_definition, new_method))
-                {
-                    continue;
-                }
-
-                var old_method = ResolveOldRuntimeMethod(old_method_definition);
-                if (old_method == null)
-                {
-                    LogService.LogWarning($"Failed to resolve runtime method for {new_method.FullName}");
-                    continue;
-                }
-
-                methods_to_replace.Add((old_method, new_method));
-                continue;
-            }
-
-            var declaring_type = _mod.GetType().Assembly.GetType(ToReflectionTypeName(new_method.DeclaringType.FullName));
-            if (declaring_type == null)
-            {
-                LogService.LogWarning(
-                    $"Skip generated helper {new_method.FullName} because declaring type {new_method.DeclaringType.FullName} does not exist in the loaded assembly.");
-                continue;
-            }
-
-            methods_to_create.Add(new_method);
-        }
-
-        var methods_to_generate = methods_to_create
-            .Concat(methods_to_replace.Select(item => item.NewMethod))
-            .Distinct()
+        var changed = methods.Where(IsHotfixable)
+            .Where(method => !TryGetOldMethod(method, out var original) || HasMethodBodyChanged(original, method))
             .ToList();
+        if (HasChangedAsyncStateMachines(methods, changed)) return false;
 
-        Dictionary<MethodDefinition, MethodInfo> generated_methods = new();
-        bool success = true;
-        if (methods_to_generate.Count > 0)
+        var replacements = new Dictionary<MethodInfo, MethodDefinition>();
+        var targets = new List<MethodDefinition>();
+        _new_module = assembly_definition.MainModule;
+        _new_runtime_assembly = new Lazy<Assembly>(() => Assembly.Load(assembly_bytes, pdb_bytes));
+        foreach (var method in CollectHotfixTargets(changed))
         {
-            try
+            if (IsGenericHotfixUnsupported(method))
             {
-                generated_methods = GenerateHotfixMethods(methods_to_generate);
-            }
-            catch (Exception e)
-            {
-                _generated_methods_by_definition.Clear();
-                LogService.LogError("Failed to generate hotfix methods.");
-                LogService.LogError(e.ToString());
-                assembly_definition.Dispose();
+                LogService.LogWarning($"[Hotfix] Cannot patch generic method {method.FullName}. Restart required.");
                 return false;
             }
+            if (TryGetOldMethod(method, out var original))
+            {
+                if (!HasMethodBodyChanged(original, method)) continue;
+                var source = ResolveOldRuntimeMethod(original);
+                if (source == null)
+                {
+                    LogService.LogWarning($"[Hotfix] Cannot resolve the loaded method {method.FullName}. Restart required.");
+                    return false;
+                }
+                replacements.Add(source, method);
+            }
+            else if (_mod.GetType().Assembly.GetType(ToReflectionTypeName(method.DeclaringType.FullName)) == null)
+            {
+                LogService.LogWarning($"[Hotfix] Method {method.FullName} belongs to a new type. Restart required.");
+                return false;
+            }
+            targets.Add(method);
         }
 
-        List<MethodInfo> applied_methods = new();
-
-        // Methods that could not be generated (e.g. bodies referencing compiler-generated
-        // closure classes that only exist in the new assembly) are skipped above with a
-        // warning; they need a restart instead of failing the whole reload. Static methods
-        // get a second chance: detour the old method straight into the new assembly's
-        // implementation (no `this` identity is involved).
-        var skipped_methods = methods_to_generate
-            .Where(method => !generated_methods.ContainsKey(method))
-            .ToList();
-        foreach (var skipped_method in skipped_methods)
+        var generated = GenerateHotfixMethods(targets);
+        foreach (var method in targets)
         {
-            var skipped_replacement = methods_to_replace.FirstOrDefault(item => item.NewMethod == skipped_method);
-            methods_to_replace.RemoveAll(item => item.NewMethod == skipped_method);
-            if (skipped_replacement.OldMethod == null)
+            if (generated.ContainsKey(method)) continue;
+            // A single static target can use the compiled body when emission fails. Other
+            // generated bodies may already refer to the failed method in a multi-target batch.
+            if (targets.Count == 1 && method.IsStatic
+                && replacements.FirstOrDefault(entry => entry.Value == method).Key is { } original
+                && ResolveNewRuntimeMethod(method) is { } replacement && original.ReturnType == replacement.ReturnType
+                && original.GetParameters().Select(parameter => parameter.ParameterType)
+                    .SequenceEqual(replacement.GetParameters().Select(parameter => parameter.ParameterType)))
             {
-                // A freshly introduced compiler-generated helper has no old counterpart to detour.
+                generated.Add(method, replacement);
                 continue;
             }
 
-            var new_runtime_method = ResolveNewRuntimeMethod(skipped_method);
-            if (skipped_method.IsStatic && new_runtime_method != null)
-            {
-                try
-                {
-                    ApplyReplacement(skipped_replacement.OldMethod, new_runtime_method);
-                    applied_methods.Add(skipped_replacement.OldMethod);
-                    LogService.LogWarning(
-                        $"[Hotfix] {skipped_method.FullName} cannot be re-emitted; detoured it directly into the new assembly. " +
-                        "Static state this method touches lives in the new assembly's copy until restart.");
-                }
-                catch (Exception e)
-                {
-                    LogService.LogWarning(
-                        $"Skip hotfix method {skipped_method.FullName}: direct detour failed ({e.Message}); restart required.");
-                }
-
-                continue;
-            }
-
-            LogService.LogWarning(
-                $"Skip hotfix method {skipped_method.FullName}: cannot be hotfixed this session, restart required.");
+            LogService.LogWarning($"[Hotfix] Could not stage {method.FullName}. Restart required.");
+            return false;
         }
 
-        foreach (var (old_method, new_method) in methods_to_replace)
+        return ApplyReplacements(replacements, generated, finish);
+    }
+
+    private static bool ApplyReplacements(Dictionary<MethodInfo, MethodDefinition> replacements,
+        Dictionary<MethodDefinition, MethodInfo> generated, Func<bool> finish)
+    {
+        var loaded = _mod.GetType().Assembly;
+        if (!_active_patches.TryGetValue(loaded, out var previous)) previous = new List<Detour>();
+        var staged = new List<Detour>();
+        bool committed = false;
+        try
         {
-            if (!generated_methods.TryGetValue(new_method, out var replacement_method))
+            foreach (var replacement in replacements)
+                staged.Add(new Detour(replacement.Key, generated[replacement.Value],
+                    new DetourConfig { ManualApply = true }));
+
+            foreach (var detour in previous) detour.Undo();
+            foreach (var detour in staged)
             {
-                LogService.LogError($"Failed to locate generated replacement for {new_method.FullName}");
-                success = false;
-                continue;
+                detour.Apply();
+                if (!detour.IsApplied) throw new InvalidOperationException("A hot-reload detour was rejected.");
             }
 
-            try
-            {
-                ApplyReplacement(old_method, replacement_method);
-                applied_methods.Add(old_method);
-            }
-            catch (Exception e)
-            {
-                LogService.LogError($"Failed to hotfix method {new_method.FullName}");
-                LogService.LogError(e.ToString());
-                success = false;
-            }
+            if (finish != null && !finish()) return false;
+            if (staged.Count == 0) _active_patches.Remove(loaded);
+            else _active_patches[loaded] = staged;
+            committed = true;
+            return true;
         }
-
-        if (!success)
+        finally
         {
-            foreach (var old_method in applied_methods)
+            if (committed)
             {
-                if (_replacement_detours.TryGetValue(old_method, out var detour))
+                DisposeDetours(previous);
+            }
+            else
+            {
+                DisposeDetours(staged);
+                foreach (var detour in previous)
                 {
-                    detour.Dispose();
-                    _replacement_detours.Remove(old_method);
+                    try
+                    {
+                        if (detour.IsApplied) continue;
+                        detour.Apply();
+                        if (!detour.IsApplied) LogService.LogError("[Hotfix] Failed to restore a previous detour.");
+                    }
+                    catch (Exception error)
+                    {
+                        LogService.LogError($"[Hotfix] Failed to restore a previous detour: {error}");
+                    }
                 }
-
-                _replacement_methods.Remove(old_method);
             }
         }
+    }
 
-        LogService.LogInfo($"[Hotfix] patch done: to_replace={methods_to_replace.Count} " +
-                           $"to_create={methods_to_create.Count} generated={generated_methods.Count} " +
-                           $"applied={applied_methods.Count} success={success}");
-
-        assembly_definition.Dispose();
-        return success;
+    private static void DisposeDetours(IEnumerable<Detour> detours)
+    {
+        foreach (var detour in detours)
+        {
+            try { detour.Dispose(); }
+            catch (Exception error) { LogService.LogError($"[Hotfix] Failed to dispose a detour: {error}"); }
+        }
     }
 
     private static Type[] GetGeneratedParameterTypes(MethodDefinition methodDefinition)
@@ -1307,132 +1242,9 @@ internal static class ModReloadUtils
                ?? typeof(ModReloadUtils).Module;
     }
 
-    private static void ApplyGeneratedParameterMetadata(MethodBuilder methodBuilder, MethodDefinition methodDefinition)
-    {
-        int parameter_position = 1;
-        if (!methodDefinition.IsStatic)
-        {
-            methodBuilder.DefineParameter(parameter_position++, System.Reflection.ParameterAttributes.None, "__this");
-        }
-
-        foreach (var parameter in methodDefinition.Parameters)
-        {
-            var parameter_attributes = System.Reflection.ParameterAttributes.None;
-            if (parameter.IsIn) parameter_attributes |= System.Reflection.ParameterAttributes.In;
-            if (parameter.IsOut) parameter_attributes |= System.Reflection.ParameterAttributes.Out;
-            if (parameter.IsOptional) parameter_attributes |= System.Reflection.ParameterAttributes.Optional;
-
-            methodBuilder.DefineParameter(parameter_position++, parameter_attributes, parameter.Name);
-        }
-    }
-
-    private static Type CreateHotfixDelegateType(ModuleBuilder moduleBuilder, MethodDefinition methodDefinition,
-        Type returnType, Type[] parameterTypes, string typeName)
-    {
-        var delegate_type_builder = moduleBuilder.DefineType(
-            typeName,
-            System.Reflection.TypeAttributes.Class | System.Reflection.TypeAttributes.Public |
-            System.Reflection.TypeAttributes.Sealed | System.Reflection.TypeAttributes.AutoClass |
-            System.Reflection.TypeAttributes.AnsiClass,
-            typeof(MulticastDelegate)
-        );
-
-        var ctor_builder = delegate_type_builder.DefineConstructor(
-            System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.HideBySig |
-            System.Reflection.MethodAttributes.RTSpecialName | System.Reflection.MethodAttributes.SpecialName,
-            CallingConventions.Standard,
-            new[] { typeof(object), typeof(IntPtr) }
-        );
-        ctor_builder.SetImplementationFlags(System.Reflection.MethodImplAttributes.Runtime |
-                                           System.Reflection.MethodImplAttributes.Managed);
-
-        var invoke_builder = delegate_type_builder.DefineMethod(
-            "Invoke",
-            System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.HideBySig |
-            System.Reflection.MethodAttributes.NewSlot | System.Reflection.MethodAttributes.Virtual,
-            returnType,
-            parameterTypes
-        );
-        ApplyGeneratedParameterMetadata(invoke_builder, methodDefinition);
-        invoke_builder.SetImplementationFlags(System.Reflection.MethodImplAttributes.Runtime |
-                                             System.Reflection.MethodImplAttributes.Managed);
-
-        return delegate_type_builder.CreateType();
-    }
-
-    private static MethodInfo CreateHotfixWrapperMethod(MethodDefinition methodDefinition, DynamicMethod dynamicMethod,
-        int wrapperIndex)
-    {
-        var assembly_name = new AssemblyName($"NeoModLoader.HotfixWrappers.{System.Guid.NewGuid():N}");
-        var assembly_builder = AssemblyBuilder.DefineDynamicAssembly(assembly_name, AssemblyBuilderAccess.Run);
-        var module_builder = assembly_builder.DefineDynamicModule("HotfixWrappers");
-        var parameter_types = GetGeneratedParameterTypes(methodDefinition);
-        var return_type = ResolveRuntimeType(methodDefinition.ReturnType)
-                          ?? throw new InvalidOperationException(
-                              $"Failed to resolve return type for {methodDefinition.FullName}");
-
-        var delegate_type = CreateHotfixDelegateType(
-            module_builder,
-            methodDefinition,
-            return_type,
-            parameter_types,
-            $"HotfixDelegate_{wrapperIndex}"
-        );
-
-        var wrapper_type_builder = module_builder.DefineType(
-            $"NeoModLoader.Hotfix.GeneratedWrapper_{wrapperIndex}_{System.Guid.NewGuid():N}",
-            System.Reflection.TypeAttributes.Class | System.Reflection.TypeAttributes.Public |
-            System.Reflection.TypeAttributes.Abstract | System.Reflection.TypeAttributes.Sealed
-        );
-
-        const string delegate_field_name = "_delegate";
-        var delegate_field_builder = wrapper_type_builder.DefineField(
-            delegate_field_name,
-            delegate_type,
-            System.Reflection.FieldAttributes.Private | System.Reflection.FieldAttributes.Static
-        );
-
-        var wrapper_method_name = $"Hotfix_{wrapperIndex}";
-        var wrapper_method_builder = wrapper_type_builder.DefineMethod(
-            wrapper_method_name,
-            System.Reflection.MethodAttributes.Public | System.Reflection.MethodAttributes.Static,
-            return_type,
-            parameter_types
-        );
-        ApplyGeneratedParameterMetadata(wrapper_method_builder, methodDefinition);
-
-        var wrapper_il = wrapper_method_builder.GetILGenerator();
-        wrapper_il.Emit(OpCodes.Ldsfld, delegate_field_builder);
-        for (var i = 0; i < parameter_types.Length; i++)
-        {
-            wrapper_il.Emit(OpCodes.Ldarg, i);
-        }
-
-        wrapper_il.Emit(OpCodes.Callvirt, delegate_type.GetMethod("Invoke"));
-        wrapper_il.Emit(OpCodes.Ret);
-
-        var wrapper_type = wrapper_type_builder.CreateType();
-        var delegate_instance = dynamicMethod.CreateDelegate(delegate_type);
-        wrapper_type.GetField(delegate_field_name, BindingFlags.Static | BindingFlags.NonPublic)
-            ?.SetValue(null, delegate_instance);
-
-        _generated_wrapper_delegates.Add(delegate_instance);
-        _generated_wrapper_types.Add(wrapper_type);
-
-        return wrapper_type.GetMethod(wrapper_method_name, BindingFlags.Static | BindingFlags.Public)
-               ?? throw new InvalidOperationException(
-                   $"Failed to build wrapper method for {methodDefinition.FullName}");
-    }
-
     private static Dictionary<MethodDefinition, MethodInfo> GenerateHotfixMethods(IReadOnlyCollection<MethodDefinition> methodDefinitions)
     {
         _generated_methods_by_definition.Clear();
-        if (methodDefinitions.Count == 0)
-        {
-            return new Dictionary<MethodDefinition, MethodInfo>();
-        }
-
-        var generated_methods = new Dictionary<MethodDefinition, MethodInfo>(methodDefinitions.Count);
         int method_index = 0;
         foreach (var method_definition in methodDefinitions)
         {
@@ -1476,49 +1288,14 @@ internal static class ModReloadUtils
             }
         }
 
-        int wrapper_index = 0;
-        foreach (var generated_method in _generated_methods_by_definition.ToList())
-        {
-            try
-            {
-                generated_methods[generated_method.Key] = CreateHotfixWrapperMethod(
-                    generated_method.Key,
-                    (DynamicMethod)generated_method.Value,
-                    wrapper_index++
-                );
-            }
-            catch (Exception e)
-            {
-                LogService.LogWarning(
-                    $"Skip hotfix method {generated_method.Key.FullName}: failed to create wrapper ({e.Message})");
-                _generated_methods_by_definition.Remove(generated_method.Key);
-            }
-        }
-
-        return generated_methods;
-    }
-
-    private static void ApplyReplacement(MethodInfo oldMethod, MethodInfo newMethod)
-    {
-        if (newMethod.ContainsGenericParameters || newMethod.DeclaringType?.ContainsGenericParameters == true)
-        {
-            throw new InvalidOperationException(
-                $"Replacement method {newMethod} still contains open generic parameters.");
-        }
-
-        if (_replacement_detours.TryGetValue(oldMethod, out var existing_detour))
-        {
-            existing_detour.Dispose();
-        }
-
-        _replacement_methods[oldMethod] = newMethod;
-        _replacement_detours[oldMethod] = new Detour(oldMethod, newMethod);
-        LogService.LogInfo($"[Hotfix] detoured {oldMethod.DeclaringType?.Name}::{oldMethod.Name} " +
-                           $"(token 0x{oldMethod.MetadataToken:X8}) -> {newMethod.DeclaringType?.Assembly.GetName().Name}!{newMethod.Name}");
+        return _generated_methods_by_definition;
     }
 
     private static void EmitMethodBody(MethodDefinition methodDefinition, ILGenerator il)
     {
+        if (methodDefinition.Body.HasExceptionHandlers)
+            throw new NotSupportedException("Emitting exception handlers for live methods requires a restart.");
+
         var local_builders = new LocalBuilder[methodDefinition.Body.Variables.Count];
         foreach (var local_var in methodDefinition.Body.Variables)
         {
@@ -1546,20 +1323,6 @@ internal static class ModReloadUtils
             }
         }
 
-        Dictionary<Instruction, ExceptionHandler> excep_handlers = new();
-
-        foreach (var excep in methodDefinition.Body.ExceptionHandlers)
-        {
-            excep_handlers[excep.TryStart] = excep;
-            excep_handlers[excep.TryEnd] = excep;
-            excep_handlers[excep.HandlerStart] = excep;
-            excep_handlers[excep.HandlerEnd] = excep;
-            if (excep.TryStart != null)
-            {
-                //labels[excep.TryStart] = il.BeginExceptionBlock();
-            }
-        }
-
         try
         {
             for (var instruction_index = 0; instruction_index < methodDefinition.Body.Instructions.Count; instruction_index++)
@@ -1572,46 +1335,7 @@ internal static class ModReloadUtils
                     il.MarkLabel(label);
                 }
 
-                if (excep_handlers.TryGetValue(inst, out var excep_handler))
-                {
-                    if (inst == excep_handler.TryEnd)
-                    {
-                        //il.EndExceptionBlock();
-                    }
-                    else if (inst == excep_handler.HandlerStart)
-                    {
-                        /*
-                        switch (excep_handler.HandlerType)
-                        {
-                            case ExceptionHandlerType.Catch:
-                                il.BeginCatchBlock(ResolveRuntimeType(excep_handler.CatchType));
-                                break;
-                            case ExceptionHandlerType.Filter:
-                                il.BeginExceptFilterBlock();
-                                break;
-                            case ExceptionHandlerType.Finally:
-                                il.BeginFinallyBlock();
-                                break;
-                            case ExceptionHandlerType.Fault:
-                                il.BeginFaultBlock();
-                                break;
-                        }
-                        continue;*/
-                    }
-                    else if (inst == excep_handler.HandlerEnd)
-                    {
-                        //il.EndExceptionBlock();
-                    }
-                    else
-                    {
-                        // TryStart
-                        //il.MarkLabel(il.BeginExceptionBlock());
-                    }
-                }
-
                 var op_code = _op_code_map[inst.OpCode];
-
-                if (op_code == OpCodes.Endfinally) continue;
 
                 if (inst.Operand == null)
                 {
@@ -1716,19 +1440,9 @@ internal static class ModReloadUtils
                     {
                         emit_method.Invoke(il, new object[] { op_code, inst.Operand });
                     }
-                    catch (Exception e)
+                    catch (TargetInvocationException) when (inst.Operand is sbyte)
                     {
-                        if (inst.Operand is sbyte as_sbyte)
-                        {
-                            il.Emit(op_code, (int)as_sbyte);
-                        }
-                        else
-                        {
-                            LogService.LogError(
-                                $"Failed to emit {op_code} {inst.Operand}({inst.Operand?.GetType().FullName}) in {methodDefinition.FullName}");
-                            LogService.LogError(e.Message);
-                            LogService.LogError(e.StackTrace);
-                        }
+                        il.Emit(op_code, unchecked((byte)(sbyte)inst.Operand));
                     }
                 }
                 }

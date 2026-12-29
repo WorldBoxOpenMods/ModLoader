@@ -133,11 +133,11 @@ internal static class ModManagerService
     }
 
     /// <summary>
-    ///     Hot reload is a developer tool: offered only in the game's developer mode, as before.
+    ///     Checks whether the loaded mod supports hot reload.
     /// </summary>
     public static bool CanReload(ModDeclare pMod)
     {
-        return Config.isEditor && ModReloadService.CanReload(pMod);
+        return ModReloadService.CanReload(pMod);
     }
 
     /// <summary>
@@ -202,8 +202,7 @@ internal static class ModManagerService
             LogService.LogWarning($"Cannot open missing folder {pFolderPath}");
             return;
         }
-
-        Application.OpenURL(pFolderPath);
+        Application.OpenURL(new Uri(pFolderPath).AbsoluteUri);
     }
 
     private static DateTime GetLastChanged(string pFolderPath)
