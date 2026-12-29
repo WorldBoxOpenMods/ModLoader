@@ -11,30 +11,30 @@ using Newtonsoft.Json.Linq;
 namespace NeoModLoader.services;
 
 /// <summary>The built-in debugger shares the hosting endpoint's lifetime and permissions.</summary>
-internal sealed class McpDebugToolbox(DebugRuntime runtime, bool allowControl)
+internal sealed class McpTools(DebugRuntime runtime, bool allowControl)
 {
     private const int MaxDepth = 3;
 
-    internal static bool IsReadOnly(string name) => name is nameof(ListMods) or nameof(DebugToolboxEventsRead)
-        or nameof(DebugToolboxObjectsInspect) or nameof(DebugToolboxObjectsGetField)
-        or nameof(DebugToolboxTraceRead) or nameof(DebugToolboxRuntimeStats);
+    internal static bool IsReadOnly(string name) => name is nameof(ListMods) or nameof(EventsRead)
+        or nameof(ObjectsInspect) or nameof(ObjectsGetField)
+        or nameof(TraceRead) or nameof(RuntimeStats);
 
     [Description("Runs trusted C# statements on the Unity main thread. Return a value or use await Game.NextFrame(). Timeout is cooperative.")]
-    public async Task<string> DebugToolboxScriptRun(string source, CancellationToken cancellationToken, int timeoutMs = 10000)
+    public async Task<string> ScriptRun(string source, CancellationToken cancellationToken, int timeoutMs = 10000)
     {
         if (string.IsNullOrWhiteSpace(source)) throw new McpException("A script is required.");
         var result = await runtime.Scripts.RunAsync(source, UnityEngine.Mathf.Clamp(timeoutMs, 1, 25000), cancellationToken);
         return Encode(result);
     }
 
-    [Description("Reads DebugToolbox events after a sequence number.")]
-    public string DebugToolboxEventsRead(long since = 0, int limit = 100) =>
+    [Description("Reads runtime events after a sequence number.")]
+    public string EventsRead(long since = 0, int limit = 100) =>
         Encode(runtime.Events.ReadSince(since, UnityEngine.Mathf.Clamp(limit, 1, 512)));
 
-    [Description("Inspects a DebugToolbox handle. Read-only sessions see public instance fields. Traversal and property getters require control.")]
-    public string DebugToolboxObjectsInspect(string handle, int depth = 1, bool includeProperties = false)
+    [Description("Inspects an object by handle. Read-only sessions see public instance fields. Traversal and property getters require control.")]
+    public string ObjectsInspect(string handle, int depth = 1, bool includeProperties = false)
     {
-        if (includeProperties && !allowControl) throw new McpException("Reading properties requires DebugToolbox control.");
+        if (includeProperties && !allowControl) throw new McpException("Reading properties requires the control or full profile.");
         var objects = runtime.Objects;
         var value = objects.Resolve(handle);
         if (!allowControl)
@@ -47,8 +47,8 @@ internal sealed class McpDebugToolbox(DebugRuntime runtime, bool allowControl)
         return Encode(runtime.Inspector.Inspect(value, Depth(depth), includeProperties));
     }
 
-    [Description("Reads a field on a DebugToolbox handle. Read-only sessions can read public instance fields.")]
-    public string DebugToolboxObjectsGetField(string handle, string field, int depth = 0)
+    [Description("Reads an object field by handle. Read-only sessions can read public instance fields.")]
+    public string ObjectsGetField(string handle, string field, int depth = 0)
     {
         if (allowControl) return Encode(runtime.ObjectOperations.GetField(handle, field, Depth(depth)));
 
@@ -59,7 +59,7 @@ internal sealed class McpDebugToolbox(DebugRuntime runtime, bool allowControl)
         return Encode(ReadOnlyField(objects, value, member));
     }
 
-    // DebugToolbox's full inspector can enumerate user code even with property getters disabled.
+    // The full inspector can enumerate user code even with property getters disabled.
     private static JObject ReadOnlyField(ObjectRegistry objects, object target, FieldInfo field)
     {
         var value = field.GetValue(target);
@@ -75,24 +75,24 @@ internal sealed class McpDebugToolbox(DebugRuntime runtime, bool allowControl)
             ["fieldType"] = field.FieldType.FullName, ["value"] = snapshot };
     }
 
-    [Description("Sets a field on a DebugToolbox object handle.")]
-    public string DebugToolboxObjectsSetField(string handle, string field, JsonElement value, int depth = 0) =>
+    [Description("Sets a field on an object handle.")]
+    public string ObjectsSetField(string handle, string field, JsonElement value, int depth = 0) =>
         Encode(runtime.ObjectOperations.SetField(handle, field, JToken.Parse(value.GetRawText()), Depth(depth)));
 
-    [Description("Invokes a method on a DebugToolbox object handle.")]
-    public string DebugToolboxObjectsInvoke(string handle, string method, JsonElement[] arguments = null,
+    [Description("Invokes a method on an object handle.")]
+    public string ObjectsInvoke(string handle, string method, JsonElement[] arguments = null,
         string[] parameterTypes = null, int depth = 0)
     {
         var values = new JArray((arguments ?? Array.Empty<JsonElement>()).Select(argument => JToken.Parse(argument.GetRawText())));
         return Encode(runtime.ObjectOperations.Invoke(handle, method, values, parameterTypes, Depth(depth)));
     }
 
-    [Description("Releases a DebugToolbox object handle.")]
-    public bool DebugToolboxObjectsRelease(string handle) =>
+    [Description("Releases an object handle.")]
+    public bool ObjectsRelease(string handle) =>
         runtime.Objects.Release(handle);
 
-    [Description("Starts a DebugToolbox method trace.")]
-    public string DebugToolboxTraceStart(string type, string method, string[] parameterTypes = null,
+    [Description("Starts a method trace.")]
+    public string TraceStart(string type, string method, string[] parameterTypes = null,
         bool includeArguments = true, bool includeResult = true, bool includeStackTrace = false, int maxEvents = 512)
     {
         return Encode(runtime.TraceSessions.Start(type, method, parameterTypes, new MethodTraceOptions
@@ -104,16 +104,16 @@ internal sealed class McpDebugToolbox(DebugRuntime runtime, bool allowControl)
         }));
     }
 
-    [Description("Reads a DebugToolbox method trace.")]
-    public string DebugToolboxTraceRead(string traceId) =>
+    [Description("Reads a method trace.")]
+    public string TraceRead(string traceId) =>
         Encode(runtime.TraceSessions.Read(traceId));
 
-    [Description("Stops a DebugToolbox method trace.")]
-    public string DebugToolboxTraceStop(string traceId) =>
+    [Description("Stops a method trace.")]
+    public string TraceStop(string traceId) =>
         Encode(runtime.TraceSessions.Stop(traceId));
 
     [Description("Reads Unity, FPS, WorldBox simulation, memory, script and tracing statistics.")]
-    public string DebugToolboxRuntimeStats()
+    public string RuntimeStats()
     {
         var stats = runtime.GetStats();
         stats["unity"] = MCPService.GetUnityInfo();

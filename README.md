@@ -80,7 +80,7 @@ Use `--debug` to start with the configured permissions or `--debug=off` to disab
 | `readonly` | Events, runtime stats, object inspection, public field reads, trace reads, `list_mods` and `get_patches` |
 | `reload` | Read-only tools plus `reload_mod_by_uid`. Failed reloads retain the last successful method patches. |
 | `control` | Read-only tools plus C# scripts, field writes, method calls, handle release and trace management |
-| `full` | All 14 tools, including the 11 built-in DebugToolbox tools |
+| `full` | All 14 tools, including script execution and hot reload |
 
 Scripts run with the game's process permissions. Enable `control` and `full` only for trusted clients. Use `list_mods` to obtain handles for loaded mods.
 

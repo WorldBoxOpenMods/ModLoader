@@ -22,11 +22,11 @@ namespace NeoModLoader.services;
 [Flags]
 public enum McpAccess
 {
-    /// <summary>Game inspection and read-only DebugToolbox operations.</summary>
+    /// <summary>Game inspection and read-only debugging operations.</summary>
     ReadOnly = 0,
     /// <summary>Game changes and explicitly registered custom methods.</summary>
     GameWrites = 1,
-    /// <summary>DebugToolbox script execution, object changes and trace control.</summary>
+    /// <summary>Script execution, object changes and trace control.</summary>
     DebugToolboxControl = 2
 }
 
@@ -101,10 +101,10 @@ public class MCPService : IDisposable
         if (gameWrites && active != null && customMethods.Length > 0)
             tools.Add(McpServerTool.Create(typeof(MCPService).GetMethod(nameof(CallModMethod)), this));
 
-        var debugger = new McpDebugToolbox(runtime, debugControl);
-        foreach (var method in ToolMethods(typeof(McpDebugToolbox), BindingFlags.Public | BindingFlags.Instance))
+        var debugger = new McpTools(runtime, debugControl);
+        foreach (var method in ToolMethods(typeof(McpTools), BindingFlags.Public | BindingFlags.Instance))
         {
-            if (debugControl || McpDebugToolbox.IsReadOnly(method.Name))
+            if (debugControl || McpTools.IsReadOnly(method.Name))
                 tools.Add(McpServerTool.Create(method, debugger));
         }
 
@@ -467,7 +467,7 @@ public class MCPService : IDisposable
         {
             if (mod.GetDeclaration().UID != uid) continue;
             if (mod is not IReloadable) return uid + " is not IReloadable";
-            return ModReloadService.ReloadMod(mod.GetDeclaration()) ? "reloaded " + uid : "failed to reload " + uid + ", see debug_toolbox_events_read";
+            return ModReloadService.ReloadMod(mod.GetDeclaration()) ? "reloaded " + uid : "failed to reload " + uid + ", see events_read";
         }
         return "no loaded mod with uid " + uid;
     }
