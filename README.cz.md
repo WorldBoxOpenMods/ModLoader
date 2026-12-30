@@ -68,6 +68,19 @@ MCP 默认关闭。直接给每个 WorldBox 副本传启动参数即可并行调
 
 每个进程在存档目录生成独立的 `nml-mcp-<进程号>.json`。用 `gamePath`、`pid` 和 `profile` 识别目标实例，使用同一文件中的实际 `url` 和 `token` 配置 Streamable HTTP 客户端。每次请求携带 `Authorization: Bearer <token>`。服务仅监听本机，每次启动生成新令牌，正常退出时清理本进程的会话文件。
 
+#### 只向 AI 提供模组自己的工具
+
+模组可在代码中单独创建 `CustomOnly` 服务，独立于 `--debug` 和全局配置。
+
+```csharp
+var mcp = new MCPService(GetDeclaration(), McpAccess.CustomOnly,
+    new[] { typeof(KingdomTools) }, port: 5051);
+```
+
+服务只开放所传类型中带有 `[Description]` 的公开静态工具方法，允许读写。模组负责限制操作范围和返回的数据。工具列表为空时，客户端没有可调用的工具。`CustomOnly` 需单独使用。
+
+保存服务实例，在 Unity 主线程每帧调用 `mcp.Update()`，在模组停止时调用 `mcp.Dispose()`。向受信任的客户端提供 `mcp.Url` 和 `mcp.SessionToken`，使用上文的 Bearer 鉴权方式。
+
 <h2 align="center">其他相关</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-zh.yaml&title=%5BBug%5D%3A+">

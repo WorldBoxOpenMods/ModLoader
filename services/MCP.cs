@@ -27,7 +27,9 @@ public enum McpAccess
     /// <summary>Game changes and explicitly registered custom methods.</summary>
     GameWrites = 1,
     /// <summary>Script execution, object changes and trace control.</summary>
-    DebugToolboxControl = 2
+    DebugToolboxControl = 2,
+    /// <summary>Only the host's registered custom tools, including writes. Use this mode on its own.</summary>
+    CustomOnly = 4
 }
 
 /// <summary>Hosts an authenticated Streamable HTTP MCP endpoint on loopback.</summary>
@@ -39,7 +41,7 @@ public enum McpAccess
 public class MCPService : IDisposable
 {
     private const int MaxDispatchesPerFrame = 8;
-    private readonly DebugRuntime runtime = new();
+    private readonly DebugRuntime runtime;
     private readonly HttpListener listener = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly LinkedList<Action> requests = new();
@@ -64,6 +66,7 @@ public class MCPService : IDisposable
     /// <summary>Starts the service with the requested permissions.</summary>
     /// <remarks>
     /// Custom tool methods must be public, static and have a <see cref="DescriptionAttribute"/>.
+    /// <see cref="McpAccess.CustomOnly"/> exposes those methods alone and skips debugger initialization.
     /// Use <see cref="McpServerToolAttribute.ReadOnly"/> only for tools that have no side effects.
     /// Enable <see cref="McpAccess.GameWrites"/> or <see cref="McpAccess.DebugToolboxControl"/> only for a trusted client.
     /// </remarks>
@@ -84,30 +87,25 @@ public class MCPService : IDisposable
                 segment.Any(c => !char.IsLetterOrDigit(c) && c is not ('_' or '-' or '.'))))
             throw new ArgumentException("Invalid MCP route.", nameof(path));
 
-        bool gameWrites = access.HasFlag(McpAccess.GameWrites);
-        bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
-        tools.Add(McpServerTool.Create((Func<string, string, string>)GetPatches));
-        tools.Add(McpServerTool.Create((Func<int, string, int, string>)ReadLogFile));
-        tools.Add(McpServerTool.Create((Func<string[], string>)GetGameInfo));
-        if (gameWrites)
-            tools.Add(McpServerTool.Create((Func<string, string>)ReloadModByUid));
+        bool customOnly = access == McpAccess.CustomOnly;
+        if (access.HasFlag(McpAccess.CustomOnly) && !customOnly)
+            throw new ArgumentException("CustomOnly cannot be combined with other permissions.", nameof(access));
 
         customMethods = (customTools ?? Array.Empty<Type>())
             .SelectMany(type => ToolMethods(type, BindingFlags.Public | BindingFlags.Static)).Distinct().ToArray();
-        foreach (var method in customMethods)
+        if (customOnly)
         {
-            if (gameWrites || method.GetCustomAttribute<McpServerToolAttribute>()?.ReadOnly == true)
+            foreach (var method in customMethods)
+            {
+                if (method.DeclaringType.Assembly == typeof(MCPService).Assembly)
+                    throw new ArgumentException("CustomOnly cannot register NML tools.", nameof(customTools));
                 tools.Add(McpServerTool.Create(method));
+            }
         }
-
-        if (gameWrites && active != null && customMethods.Length > 0)
-            tools.Add(McpServerTool.Create(typeof(MCPService).GetMethod(nameof(CallModMethod)), this));
-
-        var debugger = new McpTools(runtime, debugControl);
-        foreach (var method in ToolMethods(typeof(McpTools), BindingFlags.Public | BindingFlags.Instance))
+        else
         {
-            if (debugControl || McpTools.IsReadOnly(method.Name))
-                tools.Add(McpServerTool.Create(method, debugger));
+            runtime = new DebugRuntime();
+            RegisterDebugTools(access);
         }
 
         var token = new byte[32];
@@ -118,18 +116,45 @@ public class MCPService : IDisposable
         {
             listener.Prefixes.Add(Url);
             listener.Start();
-            runtime.Start();
+            runtime?.Start();
         }
         catch
         {
             listener.Close();
-            runtime.Dispose();
+            runtime?.Dispose();
             lifetime.Dispose();
             throw;
         }
 
         var stopping = lifetime.Token;
         listening = Task.Run(() => ListenLoopAsync(listener, IsAuthorized, ReadMessage, stopping));
+    }
+
+    private void RegisterDebugTools(McpAccess access)
+    {
+        bool gameWrites = access.HasFlag(McpAccess.GameWrites);
+        bool debugControl = access.HasFlag(McpAccess.DebugToolboxControl);
+        tools.Add(McpServerTool.Create((Func<string, string, string>)GetPatches));
+        tools.Add(McpServerTool.Create((Func<int, string, int, string>)ReadLogFile));
+        tools.Add(McpServerTool.Create((Func<string[], string>)GetGameInfo));
+        if (gameWrites)
+            tools.Add(McpServerTool.Create((Func<string, string>)ReloadModByUid));
+
+        foreach (var method in customMethods)
+        {
+            if (gameWrites || method.GetCustomAttribute<McpServerToolAttribute>()?.ReadOnly == true)
+                tools.Add(McpServerTool.Create(method));
+        }
+
+        if (gameWrites && Declare != null && customMethods.Length > 0)
+            tools.Add(McpServerTool.Create(typeof(MCPService).GetMethod(nameof(CallModMethod)), this));
+
+        var debugger = new McpTools(runtime, debugControl);
+        foreach (var method in ToolMethods(typeof(McpTools), BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (debugControl || McpTools.IsReadOnly(method.Name))
+                tools.Add(McpServerTool.Create(method, debugger));
+        }
     }
 
     private bool IsAuthorized(string header)
@@ -221,7 +246,7 @@ public class MCPService : IDisposable
     public void Update()
     {
         if (Volatile.Read(ref disposed) != 0) return;
-        runtime.Update();
+        runtime?.Update();
         for (int i = 0; i < MaxDispatchesPerFrame; i++)
         {
             Action request;
@@ -242,7 +267,7 @@ public class MCPService : IDisposable
         lifetime.Cancel();
         listener.Close();
         _ = FinishListeningAsync();
-        runtime.Dispose();
+        runtime?.Dispose();
     }
 
     private async Task FinishListeningAsync()

@@ -88,6 +88,19 @@ Scripts run with the game's process permissions. Enable `control` and `full` onl
 
 Each process creates a separate `nml-mcp-<pid>.json` in the save directory. Identify the target by `gamePath`, `pid` and `profile`. Configure a Streamable HTTP client with the actual `url` and `token` from that same file. Send `Authorization: Bearer <token>` on each request. The service listens on loopback, generates a fresh token at startup and removes its own session file on normal shutdown.
 
+#### Exposing only a mod's own tools
+
+A mod can start a `CustomOnly` service independently of `--debug` and the global settings.
+
+```csharp
+var mcp = new MCPService(GetDeclaration(), McpAccess.CustomOnly,
+    new[] { typeof(KingdomTools) }, port: 5051);
+```
+
+Only public static tool methods marked with `[Description]` on the supplied types are available. They can read or write. The mod controls which actions and data it exposes. An empty registration gives clients zero tools. Use `CustomOnly` on its own.
+
+Keep the instance, call `mcp.Update()` each frame on Unity's main thread and call `mcp.Dispose()` when the mod stops. Give the trusted client `mcp.Url` and `mcp.SessionToken` for the Bearer authentication described above.
+
 <h2 align="center">Others</h2>
 <h3 align="center">
 <a href="https://github.com/WorldBoxOpenMods/ModLoader/issues/new?assignees=&labels=bug&projects=&template=bug-report-en.yaml&title=%5BBug%5D%3A+">
